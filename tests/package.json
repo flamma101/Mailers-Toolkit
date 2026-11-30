@@ -1,0 +1,6 @@
+{
+  "name": "mailers-toolkit-tests",
+  "private": true,
+  "scripts": { "test": "node run-all.js" },
+  "devDependencies": { "jsdom": "^24.0.0" }
+}
