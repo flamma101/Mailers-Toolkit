@@ -108,6 +108,17 @@ const setIn = text => { const t = d.getElementById('rdy-in'); t.value = text; t.
   d.getElementById('rdy-clear').click();
   check('U13 clear empties the table and the input', /No entries yet/.test(d.getElementById('rdy-table').textContent) && d.getElementById('rdy-in').value === '', '');
 
+  // ---- input formats on the page: all four produce the same entry ----
+  const P4 = w.eval(`rdyParse(${JSON.stringify('109.228.51.148/legalprofessionalindia.com\n109.228.51.148,legalprofessionalindia.com\nlegalprofessionalindia.com,109.228.51.148\nlegalprofessionalindia.com/109.228.51.148')})`);
+  check('U14 page: four formats give identical entries', P4.entries.length === 1 && P4.duplicates.length === 3 && P4.invalid.length === 0 && P4.entries[0].ip === '109.228.51.148' && P4.entries[0].domain === 'legalprofessionalindia.com', P4);
+  const P6 = w.eval(`rdyParse(${JSON.stringify('2a02:4780::1/example.com\nexample.com,2a02:4780::1\nexample.com/2a02:4780::1')})`);
+  check('U15 page: IPv6 in all three formats normalizes to the same entry', P6.entries.length === 1 && P6.entries[0].ip === '2a02:4780::1' && P6.duplicates.length === 2, P6);
+  const P7 = w.eval(`rdyParse(${JSON.stringify('   example.com  ,   109.228.51.148   \n\n10.0.0.5,example.com\n109.228.51.148,109.228.51.149\nlocalhost/109.228.51.148')})`);
+  check('U16 page: whitespace trimmed, empty lines skipped, invalid lines reported',
+    P7.entries.length === 1 && P7.invalid.length === 3 && /Private or reserved/.test(P7.invalid[0].error) && /Both values/.test(P7.invalid[1].error) && /Invalid domain name "localhost"/.test(P7.invalid[2].error), P7);
+  const hint = d.querySelector('#rdy-in') && w.document.querySelector('.how') ? w.document.querySelector('.how').textContent : '';
+  check('U17 page: the how-to documents the default IP/DOMAIN format and the other three', /109\.228\.51\.148\/example\.com/.test(hint) && /DOMAIN\/IP|example\.com\/109/.test(hint) && /109\.228\.51\.148,example\.com/.test(hint), hint.slice(0, 200));
+
   check('no runtime errors', true, '');
   console.log(results.join('\n'));
   console.log('FAILS: ' + results.filter(x => x.startsWith('FAIL')).length + ' of ' + results.length);

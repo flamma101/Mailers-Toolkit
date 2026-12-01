@@ -79,6 +79,30 @@ async function run() {
   check('V3 duplicates detected case-insensitively', dup.validCount === 1 && dup.duplicates.length === 2, dup);
   check('V4 public addresses allowed, private rejected', isPublicIp('109.228.51.148') && !isPublicIp('10.0.0.1') && !isPublicIp('::1') && isPublicIp('2a02:4780::1'), '');
 
+  // ---- input formats: all four must produce the same { ip, domain } ----
+  const FOUR4 = ['109.228.51.148/legalprofessionalindia.com', '109.228.51.148,legalprofessionalindia.com',
+    'legalprofessionalindia.com,109.228.51.148', 'legalprofessionalindia.com/109.228.51.148'];
+  const same4 = FOUR4.map(x => parseLine(x));
+  check('F1 four IPv4 formats produce identical { ip, domain }',
+    same4.every(p => p.ok && p.ip === '109.228.51.148' && p.domain === 'legalprofessionalindia.com'), same4);
+  const FOUR6 = ['2a02:4780::1/example.com', '2a02:4780::1,example.com', 'example.com,2a02:4780::1', 'example.com/2a02:4780::1'];
+  const same6 = FOUR6.map(x => parseLine(x));
+  check('F2 four IPv6 formats produce identical { ip, domain }',
+    same6.every(p => p.ok && p.ip === '2a02:4780::1' && p.domain === 'example.com'), same6);
+  const spaced = parseLine('   example.com  ,   109.228.51.148   ');
+  check('F3 whitespace around both values is trimmed', spaced.ok && spaced.ip === '109.228.51.148' && spaced.domain === 'example.com', spaced);
+  const dotted = parseLine('Example.COM./109.228.51.148');
+  check('F4 domain is lowercased and a trailing dot removed', dotted.ok && dotted.domain === 'example.com', dotted);
+  const mixed = parseEntries('109.228.51.148/a.com\n\n  a.com,109.228.51.148  \n\nlegal.com,109.228.51.219\n');
+  check('F5 mixed formats in one paste: empty lines skipped, duplicate across formats detected',
+    mixed.validCount === 2 && mixed.duplicates.length === 1 && mixed.duplicates[0].lineNo === 3, mixed);
+  const bad4 = parseEntries('109.228.51.148,109.228.51.149\na.com,b.com\n109.228.51.148/a.com/x\n999.1.1.1,a.com\nlocalhost,109.228.51.148\n10.0.0.5,a.com\n');
+  const msgs = bad4.invalid.map(i => i.error).join(' | ');
+  check('F6 invalid lines reported with reasons: two IPs, two domains, two separators, bad IP, bad domain, private IP',
+    bad4.invalidCount === 6 && /Both values are IP/.test(msgs) && /Neither value is an IP/.test(msgs) && /Expected IP\/DOMAIN/.test(msgs)
+    && /Invalid IP address "999.1.1.1"/.test(msgs) && /Invalid domain name "localhost"/.test(msgs) && /Private or reserved/.test(msgs), bad4.invalid);
+  check('F7 a valid IP in the wrong place is still detected by shape', parseLine('legal.com/109.228.51.148').ok, '');
+
   // ---- check A: rDNS ----
   const rOk = await checkRdns(IP, mockDns({ ptr: { [IP]: ['mail.example.com'] }, a: { 'mail.example.com': [IP] } }));
   check('R1 PTR resolves back to the IP: PASS', rOk.status === 'PASS' && rOk.ptr[0] === 'mail.example.com' && rOk.resolved.includes(IP), rOk);
