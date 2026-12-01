@@ -217,4 +217,4 @@ async function checkSpf(domain, ip, dns) {
   }
 }
 
-module.exports = { checkSpf, fetchSpfRecord, ipInSpec, parseIPv6, PermError, TempError };
+module.exports = { checkSpf, fetchSpfRecord, parseRecord, ipInSpec, parseIPv6, PermError, TempError };
