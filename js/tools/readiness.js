@@ -10,6 +10,7 @@ let rdyRows = [];          // one row per IP/domain pair: { ip, domain, status, 
 let rdyScanId = 0;         // incremented by every new scan, Stop and Clear; older responses are ignored
 let rdyRunning = false;
 let rdyScanAt = '';
+let rdyLastBuild = '';     // build marker returned by the API (temporary, shows which backend code answered)
 
 function rdyEsc(s) {
   return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -31,24 +32,42 @@ function rdyValidIp(ip) {
   return ip.includes(':') && /^[0-9a-fA-F:.]+$/.test(ip) && ip.split(':').length <= 8;
 }
 
+// Accepts IP/DOMAIN (default), IP,DOMAIN, DOMAIN,IP and DOMAIN/IP. The IP is detected from its shape,
+// so the order does not matter. Every accepted line becomes the same { ip, domain } pair.
+function rdyLooksIp(s) {
+  return /^[\d.]+$/.test(s) || (s.includes(':') && /^[0-9a-fA-F:.]+$/.test(s));
+}
+function rdyParseLine(raw) {
+  const line = raw.trim();
+  if ((line.match(/[\/,]/g) || []).length !== 1) {
+    return { error: 'Expected IP/DOMAIN, IP,DOMAIN, DOMAIN,IP or DOMAIN/IP' };
+  }
+  const sep = line.includes('/') ? '/' : ',';
+  const i = line.indexOf(sep);
+  const a = line.slice(0, i).trim(), b = line.slice(i + 1).trim();
+  const aIp = rdyLooksIp(a), bIp = rdyLooksIp(b);
+  if (aIp && bIp) return { error: 'Both values are IP addresses; one of them must be a domain' };
+  if (!aIp && !bIp) return { error: 'Neither value is an IP address' };
+  const ip = aIp ? a : b;
+  const domain = (aIp ? b : a).toLowerCase().replace(/\.$/, '');
+  if (!rdyValidIp(ip)) return { error: `Invalid IP address "${ip}"` };
+  if (rdyIsPrivate(ip)) return { error: `Private or reserved IP address "${ip}" is not allowed` };
+  if (!/^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(domain)) {
+    return { error: `Invalid domain name "${domain}"` };
+  }
+  return { ip: ip.toLowerCase(), domain };
+}
+
 function rdyParse(text) {
   const entries = [], invalid = [], duplicates = [], seen = new Set();
   String(text || '').split(/\r?\n/).forEach((raw, i) => {
-    const line = raw.trim();
-    if (!line) return;
-    const slash = line.indexOf('/');
-    if (slash < 0) return invalid.push({ lineNo: i + 1, line, error: 'Expected IP/DOMAIN' });
-    const ip = line.slice(0, slash).trim();
-    const domain = line.slice(slash + 1).trim().toLowerCase().replace(/\.$/, '');
-    if (!rdyValidIp(ip)) return invalid.push({ lineNo: i + 1, line, error: `Invalid IP address "${ip}"` });
-    if (rdyIsPrivate(ip)) return invalid.push({ lineNo: i + 1, line, error: `Private or reserved IP "${ip}" is not allowed` });
-    if (!/^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(domain)) {
-      return invalid.push({ lineNo: i + 1, line, error: `Invalid domain "${domain}"` });
-    }
-    const key = `${ip.toLowerCase()}/${domain}`;
-    if (seen.has(key)) return duplicates.push({ lineNo: i + 1, line });
+    if (!raw.trim()) return;
+    const parsed = rdyParseLine(raw);
+    if (parsed.error) return invalid.push({ lineNo: i + 1, line: raw.trim(), error: parsed.error });
+    const key = `${parsed.ip}/${parsed.domain}`;
+    if (seen.has(key)) return duplicates.push({ lineNo: i + 1, line: raw.trim() });
     seen.add(key);
-    entries.push({ ip: ip.toLowerCase(), domain, status: 'pending', result: null, error: null });
+    entries.push({ ip: parsed.ip, domain: parsed.domain, status: 'pending', result: null, error: null });
   });
   return { entries, invalid, duplicates };
 }
@@ -98,6 +117,8 @@ async function rdyRun(targets) {
       if (!res.ok) throw new Error(`Server returned HTTP ${res.status}`);
       const data = await res.json();
       if (id !== rdyScanId) return;
+      rdyLastBuild = data.build || rdyLastBuild;
+      rdyRender();
       batch.forEach(r => {
         const hit = (data.results || []).find(x => x.ip === r.ip && x.domain === r.domain);
         if (hit) { r.result = hit; r.status = 'done'; r.error = null; }
@@ -202,7 +223,7 @@ function rdyRender() {
             const ch = r.result.checks[k];
             const extra = k === 'rdns' ? `<div class="hint">PTR: ${rdyEsc((ch.ptr || []).join(', ') || '—')} · resolves to: ${rdyEsc((ch.resolved || []).join(', ') || '—')}</div>`
               : k === 'ssl' ? `<div class="hint">Issuer: ${rdyEsc(ch.issuer || '—')} · SAN: ${rdyEsc((ch.san || []).join(', ') || '—')} · expires ${rdyEsc((ch.validTo || '').slice(0, 10) || '—')} (${rdyEsc(ch.remainingDays ?? '—')} days left)</div>`
-              : k === 'spf' ? `<div class="hint">Generated subdomain: ${rdyEsc(ch.generatedSubdomain || '—')}<br>Root SPF: ${rdyEsc(ch.rootRecord || '—')}<br>Subdomain SPF: ${rdyEsc(ch.subdomainRecord || '—')}</div>`
+              : k === 'spf' ? `<div class="hint">Generated subdomain: ${rdyEsc(ch.generatedSubdomain || '—')}<br>Root SPF: ${rdyEsc(ch.rootRecord || '—')}<br>Subdomain SPF: ${rdyEsc(ch.subdomainRecord || '—')}</div>` + (ch.diagnostics ? `<div class="hint" style="border-left:3px solid var(--muted);padding-left:6px"><b>Diagnostics (temporary)</b><br>Build: ${rdyEsc(ch.diagnostics.build)}<br>Assigned IP: ${rdyEsc(ch.diagnostics.assignedIp)}<br>Retrieved subdomain record: ${rdyEsc(ch.diagnostics.retrievedSubdomainRecord || '—')}<br>Parsed mechanisms: ${rdyEsc((ch.diagnostics.parsedMechanisms || []).join(' | ') || '—')}<br>IP requirement: ${rdyEsc(ch.diagnostics.ipRequirement || '—')}<br>Google include requirement: ${rdyEsc(ch.diagnostics.googleIncludeRequirement || '—')}<br>-all requirement: ${rdyEsc(ch.diagnostics.allRequirement || '—')}<br>Final SPF result: ${rdyEsc(ch.diagnostics.finalResult || ch.status)}<br>Failure reason: ${rdyEsc(ch.diagnostics.failureReason || 'none')}</div>` : '')
               : `<div class="hint">Record at ${rdyEsc(ch.lookupName || '—')} · ${rdyEsc(ch.keyBits ? ch.keyBits + '-bit ' + ch.keyAlgorithm : 'no key')}</div>`;
             return `<div style="margin:4px 0"><b>${RDY_LABELS[k]}: <span style="${cls(ch.status)}">${rdyEsc(ch.status)}</span></b> ${rdyEsc(ch.reason || '')}${extra}</div>`;
           }).join('');
@@ -218,6 +239,7 @@ function rdyRender() {
     ['Overall readiness', `<span style="${sumCls}">${c.overall}</span>`],
   ].map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('');
   el('rdy-table').innerHTML = body;
+  if (el('rdy-build')) el('rdy-build').textContent = rdyLastBuild ? `API build: ${rdyLastBuild}` : 'API build: not yet returned';
   el('rdy-recheck').disabled = rdyRunning || !rdyRows.some(rdyNeedsRecheck);
   el('rdy-stop').disabled = !rdyRunning;
   el('rdy-run').disabled = rdyRunning;
@@ -227,11 +249,12 @@ function mountReadiness(root) {
   rdyScanId++; rdyRunning = false; rdyRows = []; rdyScanAt = '';
   root.innerHTML = `
   <header class="head"><h1>Server Readiness Checker</h1><p>Check that a new mail server is ready for testing: reverse DNS, SSL certificate, wildcard SPF, and DKIM. READY only when all four checks pass for every entry.</p>
-    <details class="how"><summary>How to use</summary><ol><li>Paste one IP/DOMAIN pair per line, for example 109.228.51.148/example.com.</li><li>Click Run All Checks. Entries are checked in batches.</li><li>Open a row to see the details and the reason for any failure.</li><li>Use Recheck Failed after fixing DNS or certificates, then export the report.</li></ol></details></header>
+    <details class="how"><summary>How to use</summary><ol><li>Paste one pair per line. Default format: 109.228.51.148/example.com. Also accepted: 109.228.51.148,example.com, example.com,109.228.51.148 and example.com/109.228.51.148.</li><li>Click Run All Checks. Entries are checked in batches.</li><li>Open a row to see the details and the reason for any failure.</li><li>Use Recheck Failed after fixing DNS or certificates, then export the report.</li></ol></details></header>
   <section class="io"><label><span>IP/DOMAIN entries</span><textarea id="rdy-in" spellcheck="false" style="min-height:140px" placeholder="109.228.51.148/example.com"></textarea></label>
     <div class="hint" id="rdy-counts"></div></section>
   <div class="row actions"><button class="primary" id="rdy-run">Run All Checks</button><button id="rdy-recheck" disabled>Recheck Failed</button><button id="rdy-stop" disabled>Stop Scan</button><button id="rdy-clear">Clear</button></div>
   <div id="msg" role="status"></div>
+  <div class="hint" id="rdy-build"></div>
   <dl class="stats" id="rdy-summary"></dl>
   <div style="overflow-x:auto;margin-top:12px"><table style="width:100%;border-collapse:collapse;font-size:13px">
     <thead><tr style="text-align:left;color:var(--muted)"><th>IP</th><th>Domain</th><th>rDNS</th><th>SSL</th><th>Wildcard SPF</th><th>DKIM</th><th>Overall</th></tr></thead>
