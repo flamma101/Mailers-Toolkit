@@ -8,7 +8,7 @@ const r=[];const ok=(n,c,d)=>r.push((c?'PASS ':'FAIL ')+n+(c?'':' -> '+d));
   for(let i=0;i<200&&typeof dom.window.renderTool!=='function';i++)await new Promise(x=>setTimeout(x,10));
   const w=dom.window,d=w.document;
   const ids=w.eval('TOOLS').map(t=>t.id).join();
-  ok('sidebar order unchanged', ids==='password,prefix,dedupe,emptylines,shuffle,replace,decode,links,speed,headers,seedcsv', ids);
+  ok('sidebar order unchanged', ids==='password,prefix,dedupe,emptylines,shuffle,replace,decode,links,speed,headers,seedcsv,readiness', ids);
   w.renderTool('password');
   d.getElementById('go').click();
   let out=d.getElementById('out').value.split('\n');
