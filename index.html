@@ -90,6 +90,7 @@ aside{position:static;height:auto;border-right:0;border-bottom:1px solid var(--l
 <script src="js/tools/speed.js"></script>
 <script src="js/tools/headers.js"></script>
 <script src="js/tools/seedcsv.js"></script>
+<script src="js/tools/readiness.js"></script>
 <script>
 
 /* ---------- helpers ---------- */
@@ -100,6 +101,7 @@ const TOOLS=[
 ...SPEED_TOOLS,
 ...HEADER_TOOLS,
 ...SEED_TOOLS,
+...READINESS_TOOLS,
 ];
 
 let th=null;try{th=localStorage.getItem('mt-theme')}catch(e){}
