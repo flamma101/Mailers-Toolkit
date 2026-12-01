@@ -1,0 +1,8 @@
+# Netlify configuration for the Mailers Toolkit.
+# The static site is served from the repo root. The readiness API is a Node function in netlify/functions.
+[build]
+  publish = "."
+  functions = "netlify/functions"
+
+[build.environment]
+  NODE_VERSION = "20"
