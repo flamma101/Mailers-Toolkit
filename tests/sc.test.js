@@ -124,7 +124,7 @@ const wait=(cond,ms=5000)=>new Promise((res,rej)=>{const t0=Date.now();const iv=
   w.renderTool('speed');
   check('existing: speed calculator still renders result', doc.getElementById('sp-big').textContent.includes('172,800')||doc.getElementById('sp-res').textContent.includes('172,800'), doc.getElementById('sp-big').textContent);
   w.renderTool('seedcsv');
-  check('navigation: all tools registered', w.eval('TOOLS').map(t=>t.id).join()==='password,prefix,dedupe,emptylines,shuffle,replace,decode,links,speed,headers,seedcsv', w.eval('TOOLS').map(t=>t.id).join());
+  check('navigation: all tools registered', w.eval('TOOLS').map(t=>t.id).join()==='password,prefix,dedupe,emptylines,shuffle,replace,decode,links,speed,headers,seedcsv,readiness', w.eval('TOOLS').map(t=>t.id).join());
   check('no uncaught errors during tests', errors.length===0, errors);
   console.log(results.join('\n'));
   console.log('FAILS: '+results.filter(x=>x.startsWith('FAIL')).length+' of '+results.length);

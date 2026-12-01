@@ -8,7 +8,7 @@ const r=[];const ok=(n,c,d)=>r.push((c?'PASS ':'FAIL ')+n+(c?'':' -> '+JSON.stri
   for(let i=0;i<200&&typeof dom.window.renderTool!=='function';i++)await new Promise(x=>setTimeout(x,10));
   const w=dom.window,d=w.document;
   const ids=w.eval('TOOLS').map(t=>t.id).join();
-  ok('sidebar order unchanged',ids==='password,prefix,dedupe,emptylines,shuffle,replace,decode,links,speed,headers,seedcsv',ids);
+  ok('sidebar order unchanged',ids==='password,prefix,dedupe,emptylines,shuffle,replace,decode,links,speed,headers,seedcsv,readiness',ids);
   const run=(tool,input,setup)=>{w.renderTool(tool);d.getElementById('in').value=input;if(setup)setup(d);d.getElementById('go').click();return d.getElementById('out').value};
   ok('dedupe: keeps first, order kept',run('dedupe','a\nb\na\nc')==='a\nb\nc');
   ok('dedupe: case-insensitive option',run('dedupe','A\na\nb',d=>d.getElementById('ci').checked=true)==='A\nb');
