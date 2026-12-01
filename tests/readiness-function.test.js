@@ -53,6 +53,10 @@ async function run() {
   const enc = await handler({ httpMethod: 'POST', isBase64Encoded: true, body: b64 });
   check('H14 base64-encoded body is decoded', enc.statusCode === 200, enc.statusCode);
 
+  const fromNetlify = await handler({ httpMethod: 'OPTIONS', headers: { origin: 'https://mailer-toolkit.netlify.app' } });
+  check('H16 request from the Netlify site gets its own origin echoed back', fromNetlify.headers['Access-Control-Allow-Origin'] === 'https://mailer-toolkit.netlify.app', fromNetlify.headers);
+  const unknown = await handler({ httpMethod: 'OPTIONS', headers: { origin: 'https://evil.example' } });
+  check('H17 unknown origin is not echoed back', unknown.headers['Access-Control-Allow-Origin'] !== 'https://evil.example', unknown.headers);
   process.env.ALLOWED_ORIGIN = 'https://example.org';
   const custom = await handler({ httpMethod: 'OPTIONS' });
   check('H15 ALLOWED_ORIGIN environment variable is honored', custom.headers['Access-Control-Allow-Origin'] === 'https://example.org', custom.headers);
