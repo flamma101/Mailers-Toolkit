@@ -1,0 +1,185 @@
+// Tests for the Server Readiness Checker backend (netlify/lib). Uses mocked DNS and TLS; no live lookups.
+const crypto = require('crypto');
+const path = require('path');
+const L = p => require(path.join(__dirname, '..', 'netlify', 'lib', p));
+const { parseEntries, parseLine, isPublicIp } = L('validate.js');
+const { checkRdns } = L('checks/rdns.js');
+const { checkSsl } = L('checks/ssl.js');
+const { checkWildcardSpf } = L('checks/wildcard-spf.js');
+const { checkSpf, ipInSpec } = L('checks/spf.js');
+const { checkDkim } = L('checks/dkim.js');
+const { checkEntry, checkAll, failedEntries, summarize } = L('readiness.js');
+const { mapPool } = L('dns-utils.js');
+
+const results = [];
+const check = (name, cond, detail) => results.push((cond ? 'PASS ' : 'FAIL ') + name + (cond ? '' : ' -> ' + JSON.stringify(detail)));
+const NOW = new Date('2026-12-01T00:00:00Z');
+const IP = '109.228.51.148', DOMAIN = 'example.com', LABEL = 'rtfixed';
+
+// Mock resolver: records missing from the db behave like real DNS (ENODATA or ENOTFOUND).
+function mockDns(db = {}) {
+  const fail = code => Object.assign(new Error(code), { code });
+  const get = (map, key, code = 'ENODATA') => {
+    if (!map || !(key in map)) throw fail(code);
+    const v = map[key];
+    if (v instanceof Error) throw v;
+    return v;
+  };
+  return {
+    reverse: async ip => get(db.ptr, ip, 'ENOTFOUND'),
+    resolve4: async h => get(db.a, h),
+    resolve6: async h => get(db.aaaa, h),
+    resolveTxt: async n => get(db.txt, n, 'ENOTFOUND'),
+    resolveMx: async h => get(db.mx, h),
+  };
+}
+const cert = (domain, { from = '2025-01-01', to = '2030-01-01', san = domain, issuer = 'Test CA' } = {}) =>
+  ({ subject: { CN: domain }, subjectaltname: `DNS:${san}`, issuer: { O: issuer }, valid_from: from, valid_to: to });
+const connectOk = c => async () => ({ cert: c, authorized: true, authorizationError: null });
+const connectFail = code => async () => { throw Object.assign(new Error('refused'), { code }); };
+const dkimRecord = bits => {
+  const { publicKey } = crypto.generateKeyPairSync('rsa', { modulusLength: bits });
+  return `v=DKIM1; k=rsa; p=${publicKey.export({ type: 'spki', format: 'der' }).toString('base64')}`;
+};
+const spfWorld = (rootRec, subRec = rootRec) => {
+  const txt = { [DOMAIN]: [[rootRec]] };
+  if (subRec !== null) txt[`${LABEL}.${DOMAIN}`] = [[subRec]];
+  return mockDns({ txt });
+};
+// DNS data under which all four checks pass for one IP/DOMAIN pair.
+function worldFor(ip, domain, bits) {
+  return {
+    ptr: { [ip]: [`mail.${domain}`] },
+    a: { [`mail.${domain}`]: [ip] },
+    txt: {
+      [domain]: [[`v=spf1 ip4:${ip} -all`]],
+      [`${LABEL}.${domain}`]: [[`v=spf1 ip4:${ip} -all`]],
+      [`selector1._domainkey.${domain}`]: [[dkimRecord(bits)]],
+    },
+  };
+}
+function mergeDb(...dbs) {
+  const out = { ptr: {}, a: {}, txt: {} };
+  for (const db of dbs) for (const k of ['ptr', 'a', 'txt']) Object.assign(out[k], db[k]);
+  return out;
+}
+function passingWorld(bits = 2048) { return mockDns(worldFor(IP, DOMAIN, bits)); }
+// TLS mock returns the certificate for the requested domain, as a real server would.
+const sameCertFor = (ip, domain) => Promise.resolve({ cert: cert(domain), authorized: true, authorizationError: null });
+const deps = (dns, connectTls = sameCertFor) => ({ dns, connectTls, randomLabel: LABEL });
+
+async function run() {
+  // ---- input validation ----
+  const p = parseEntries('109.228.51.148/legalprofessionalindia.com\n\n  109.228.51.219/marketinghany.com  \r\n');
+  check('V1 valid lines parsed, blanks ignored, whitespace trimmed', p.validCount === 2 && p.entries[1].domain === 'marketinghany.com', p);
+  const bad = parseEntries('no-slash.com\n999.1.1.1/a.com\n127.0.0.1/a.com\n10.1.2.3/a.com\n109.228.51.148/not_a_domain\n109.228.51.148/localhost');
+  check('V2 invalid lines reported with reasons', bad.invalidCount === 6 && bad.entries.length === 0, bad.invalid);
+  check('V2b private and loopback addresses rejected (SSRF)', bad.invalid.filter(i => /Private or reserved/.test(i.error)).length === 2, bad.invalid);
+  const dup = parseEntries('109.228.51.148/Example.com\n109.228.51.148/example.com.\n109.228.51.148/example.com');
+  check('V3 duplicates detected case-insensitively', dup.validCount === 1 && dup.duplicates.length === 2, dup);
+  check('V4 public addresses allowed, private rejected', isPublicIp('109.228.51.148') && !isPublicIp('10.0.0.1') && !isPublicIp('::1') && isPublicIp('2a02:4780::1'), '');
+
+  // ---- check A: rDNS ----
+  const rOk = await checkRdns(IP, mockDns({ ptr: { [IP]: ['mail.example.com'] }, a: { 'mail.example.com': [IP] } }));
+  check('R1 PTR resolves back to the IP: PASS', rOk.status === 'PASS' && rOk.ptr[0] === 'mail.example.com' && rOk.resolved.includes(IP), rOk);
+  const rNone = await checkRdns(IP, mockDns({}));
+  check('R2 missing PTR: FAIL with reason', rNone.status === 'FAIL' && /No PTR/.test(rNone.reason), rNone);
+  const rWrong = await checkRdns(IP, mockDns({ ptr: { [IP]: ['mail.example.com'] }, a: { 'mail.example.com': ['203.0.113.9'] } }));
+  check('R3 PTR hostname resolves to another IP: FAIL', rWrong.status === 'FAIL' && /other addresses/.test(rWrong.reason), rWrong);
+  const rNoRes = await checkRdns(IP, mockDns({ ptr: { [IP]: ['gone.example.com'] } }));
+  check('R4 PTR hostname does not resolve: FAIL', rNoRes.status === 'FAIL' && /does not resolve/.test(rNoRes.reason), rNoRes);
+
+  // ---- check B: SSL ----
+  const sOk = await checkSsl(IP, DOMAIN, connectOk(cert(DOMAIN)), NOW);
+  check('S1 trusted, valid, matching: PASS with details', sOk.status === 'PASS' && sOk.issuer === 'Test CA' && sOk.san[0] === DOMAIN && sOk.remainingDays > 0, sOk);
+  const sMis = await checkSsl(IP, DOMAIN, connectOk(cert(DOMAIN, { san: 'other.net' })), NOW);
+  check('S2 hostname mismatch: FAIL', sMis.status === 'FAIL' && /Hostname mismatch/.test(sMis.reason), sMis);
+  const sExp = await checkSsl(IP, DOMAIN, connectOk(cert(DOMAIN, { to: '2026-06-01' })), NOW);
+  check('S3 expired certificate: FAIL', sExp.status === 'FAIL' && /expired/.test(sExp.reason) && sExp.remainingDays < 0, sExp);
+  const sUntrusted = await checkSsl(IP, DOMAIN, async () => ({ cert: cert(DOMAIN), authorized: false, authorizationError: 'SELF_SIGNED_CERT_IN_CHAIN' }), NOW);
+  check('S4 untrusted chain: FAIL with the trust error', sUntrusted.status === 'FAIL' && /not trusted.*SELF_SIGNED/.test(sUntrusted.reason), sUntrusted);
+  const sConn = await checkSsl(IP, DOMAIN, connectFail('ECONNREFUSED'), NOW);
+  check('S5 connection failure: FAIL, not a crash', sConn.status === 'FAIL' && /ECONNREFUSED/.test(sConn.reason), sConn);
+
+  // ---- check C: wildcard SPF ----
+  const SPF = 'v=spf1 ip4:109.228.51.148 -all';
+  const c1 = await checkWildcardSpf(IP, DOMAIN, spfWorld(SPF), LABEL);
+  check('P1 subdomain matches root and passes for the IP: PASS', c1.status === 'PASS' && c1.recordsMatch === true && c1.evaluation.result === 'pass' && c1.generatedSubdomain === `${LABEL}.${DOMAIN}`, c1);
+  const c2 = await checkWildcardSpf(IP, DOMAIN, spfWorld(SPF, null), LABEL);
+  check('P2 subdomain has no SPF record: FAIL', c2.status === 'FAIL' && /no SPF record/.test(c2.reason), c2);
+  const c3 = await checkWildcardSpf(IP, DOMAIN, spfWorld(SPF, 'v=spf1 ip4:109.228.51.148 ~all'), LABEL);
+  check('P3 subdomain record differs from root: FAIL, both shown', c3.status === 'FAIL' && /does not match/.test(c3.reason) && c3.subdomainRecord.includes('~all'), c3);
+  const c4 = await checkWildcardSpf('203.0.113.9', DOMAIN, spfWorld(SPF), LABEL);
+  check('P4 IP not authorized by the policy: FAIL', c4.status === 'FAIL' && /does not pass/.test(c4.reason), c4);
+  const c5 = await checkWildcardSpf(IP, DOMAIN, mockDns({ txt: { [DOMAIN]: [[SPF], ['v=spf1 -all']] } }), LABEL);
+  check('P5 multiple SPF records on the root: FAIL', c5.status === 'FAIL' && /2 SPF records/.test(c5.reason), c5);
+  const c6 = await checkWildcardSpf(IP, DOMAIN, mockDns({ txt: { [DOMAIN]: [[SPF]] }, }), LABEL);
+  const timeoutDns = { ...mockDns({}), resolveTxt: async n => { if (n === DOMAIN) return [[SPF]]; throw Object.assign(new Error('t'), { code: 'ETIMEOUT' }); } };
+  const c7 = await checkWildcardSpf(IP, DOMAIN, timeoutDns, LABEL);
+  check('P6 DNS lookup error during SPF: FAIL with the error', c7.status === 'FAIL' && /ETIMEOUT/.test(c7.reason), c7);
+  const incDns = mockDns({ txt: {
+    [DOMAIN]: [['v=spf1 include:_spf.mailer.example -all']],
+    [`${LABEL}.${DOMAIN}`]: [['v=spf1 include:_spf.mailer.example -all']],
+    '_spf.mailer.example': [['v=spf1 ip4:109.228.51.0/24 -all']] } });
+  const c8 = await checkWildcardSpf(IP, DOMAIN, incDns, LABEL);
+  check('P7 include chain followed to a passing range: PASS', c8.status === 'PASS' && c8.evaluation.result === 'pass', c8);
+  const aDns = mockDns({ a: { [`${LABEL}.${DOMAIN}`]: [IP] }, txt: { [DOMAIN]: [['v=spf1 a -all']], [`${LABEL}.${DOMAIN}`]: [['v=spf1 a -all']] } });
+  const c9 = await checkWildcardSpf(IP, DOMAIN, aDns, LABEL);
+  check('P8 a mechanism resolves to the IP: PASS', c9.status === 'PASS', c9);
+  const incMissing = mockDns({ txt: { [DOMAIN]: [['v=spf1 include:gone.example -all']], [`${LABEL}.${DOMAIN}`]: [['v=spf1 include:gone.example -all']] } });
+  const c10 = await checkSpf(DOMAIN, IP, incMissing);
+  check('P9 include target missing: permerror, not pass', c10.result === 'permerror', c10);
+  check('P10 ipInSpec: CIDR and IPv6 matching', ipInSpec('109.228.51.200', '109.228.51.0/24') && !ipInSpec('109.228.52.1', '109.228.51.0/24') && ipInSpec('2001:db8::5', '2001:db8::/32') && !ipInSpec('109.228.51.1', '2001:db8::/32'), '');
+
+  // ---- check D: DKIM ----
+  const dOk = await checkDkim(DOMAIN, mockDns({ txt: { [`selector1._domainkey.${DOMAIN}`]: [[dkimRecord(2048)]] } }));
+  check('K1 RSA 2048 key: PASS with bits reported', dOk.status === 'PASS' && dOk.keyBits === 2048 && dOk.keyAlgorithm === 'RSA', dOk);
+  const d1024 = await checkDkim(DOMAIN, mockDns({ txt: { [`selector1._domainkey.${DOMAIN}`]: [[dkimRecord(1024)]] } }));
+  check('K2 RSA 1024 key: FAIL, below 2048', d1024.status === 'FAIL' && d1024.keyBits === 1024 && /below/.test(d1024.reason), d1024);
+  const dMissing = await checkDkim(DOMAIN, mockDns({}));
+  check('K3 missing record: FAIL', dMissing.status === 'FAIL' && /No DKIM record/.test(dMissing.reason), dMissing);
+  const dBad = await checkDkim(DOMAIN, mockDns({ txt: { [`selector1._domainkey.${DOMAIN}`]: [['v=DKIM1; k=rsa; p=not*base64!']] } }));
+  check('K4 invalid key data: FAIL', dBad.status === 'FAIL' && /base64/.test(dBad.reason), dBad);
+  const dAlg = await checkDkim(DOMAIN, mockDns({ txt: { [`selector1._domainkey.${DOMAIN}`]: [['v=DKIM1; k=ed25519; p=AAAA']] } }));
+  check('K5 unsupported key algorithm: FAIL', dAlg.status === 'FAIL' && /ed25519/.test(dAlg.reason), dAlg);
+  const dRev = await checkDkim(DOMAIN, mockDns({ txt: { [`selector1._domainkey.${DOMAIN}`]: [['v=DKIM1; k=rsa; p=']] } }));
+  check('K6 empty key (revoked): FAIL', dRev.status === 'FAIL' && /revoked/.test(dRev.reason), dRev);
+  const dSyn = await checkDkim(DOMAIN, mockDns({ txt: { [`selector1._domainkey.${DOMAIN}`]: [['v=DKIM1; k=rsa p=AAAA']] } }));
+  check('K7 malformed tag: FAIL', dSyn.status === 'FAIL' && /Malformed DKIM tag/.test(dSyn.reason), dSyn);
+
+  // ---- overall readiness and partial failures ----
+  const all = await checkEntry({ ip: IP, domain: DOMAIN }, deps(passingWorld()));
+  check('O1 all four checks pass: READY', all.overall === 'READY' && Object.values(all.checks).every(c => c.status === 'PASS'), all.checks);
+  const one = await checkEntry({ ip: IP, domain: DOMAIN }, deps(passingWorld(1024)));
+  check('O2 one failing check: NOT READY, others still reported', one.overall === 'NOT READY' && one.checks.rdns.status === 'PASS' && one.checks.dkim.status === 'FAIL', one.checks);
+  const crash = await checkEntry({ ip: IP, domain: DOMAIN }, { dns: passingWorld(), connectTls: () => { throw new Error('boom'); }, randomLabel: LABEL });
+  check('O3 a check that throws does not stop the others', crash.checks.ssl.status === 'FAIL' && crash.checks.rdns.status === 'PASS' && crash.checks.dkim.status === 'PASS' && crash.overall === 'NOT READY', crash.checks.ssl);
+  const hang = await checkEntry({ ip: IP, domain: DOMAIN }, { dns: passingWorld(), connectTls: () => new Promise(() => {}), randomLabel: LABEL }, { timeoutMs: 50 });
+  check('O4 a hanging check times out, others complete', hang.checks.ssl.status === 'FAIL' && /timed out/.test(hang.checks.ssl.reason) && hang.checks.spf.status === 'PASS', hang.checks.ssl);
+
+  // ---- retry, summary, concurrency ----
+  const batch = [{ ip: IP, domain: DOMAIN }, { ip: '109.228.51.219', domain: 'marketinghany.com' }];
+  const first = await checkAll(batch, deps(passingWorld(1024)), { concurrency: 2 });
+  const failed = failedEntries(first);
+  check('O5 retry selects only entries that are not READY', failed.length === 2 && failed[0].domain === DOMAIN, failed);
+  const fixedDb = mergeDb(worldFor(IP, DOMAIN, 2048), worldFor('109.228.51.219', 'marketinghany.com', 2048));
+  const retried = await checkAll(failed, deps(mockDns(fixedDb)), { concurrency: 2 });
+  check('O6 retry after a fix: READY', retried.every(r => r.overall === 'READY'), retried.map(r => r.overall));
+  const s1 = summarize([all, one]);
+  check('O7 summary counts READY, failed entries and checks', s1.total === 2 && s1.ready === 1 && s1.failed === 1 && s1.checksPassed === 7 && s1.checksFailed === 1 && s1.overall === 'NOT READY', s1);
+  check('O8 summary is READY only when every entry is ready', summarize([all, all]).overall === 'READY' && summarize([]).overall === 'NOT READY', '');
+  let inFlight = 0, peak = 0;
+  await mapPool(Array.from({ length: 12 }, (_, i) => i), 3, async () => {
+    inFlight++; peak = Math.max(peak, inFlight);
+    await new Promise(r => setTimeout(r, 5));
+    inFlight--;
+  });
+  check('O9 concurrency never exceeds the limit (peak 3)', peak === 3, peak);
+  const ordered = await mapPool([1, 2, 3, 4], 2, async x => { await new Promise(r => setTimeout(r, (5 - x) * 3)); return x * 10; });
+  check('O10 results keep input order', JSON.stringify(ordered) === '[10,20,30,40]', ordered);
+}
+
+run().then(() => {
+  console.log(results.join('\n'));
+  console.log('FAILS: ' + results.filter(x => x.startsWith('FAIL')).length + ' of ' + results.length);
+}).catch(e => { console.log(results.join('\n')); console.log('CRASH', e.stack || e); console.log('FAILS: 1 of 1'); });
