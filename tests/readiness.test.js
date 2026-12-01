@@ -52,8 +52,8 @@ function worldFor(ip, domain, bits) {
     ptr: { [ip]: [`mail.${domain}`] },
     a: { [`mail.${domain}`]: [ip] },
     txt: {
-      [domain]: [[`v=spf1 ip4:${ip} -all`]],
-      [`${LABEL}.${domain}`]: [[`v=spf1 ip4:${ip} -all`]],
+      [domain]: [[`v=spf1 ip4:${ip} include:_spf.google.com -all`]],
+      [`${LABEL}.${domain}`]: [[`v=spf1 ip4:${ip} include:_spf.google.com -all`]],
       [`selector1._domainkey.${domain}`]: [[dkimRecord(bits)]],
     },
   };
@@ -101,34 +101,72 @@ async function run() {
   const sConn = await checkSsl(IP, DOMAIN, connectFail('ECONNREFUSED'), NOW);
   check('S5 connection failure: FAIL, not a crash', sConn.status === 'FAIL' && /ECONNREFUSED/.test(sConn.reason), sConn);
 
-  // ---- check C: wildcard SPF ----
-  const SPF = 'v=spf1 ip4:109.228.51.148 -all';
-  const c1 = await checkWildcardSpf(IP, DOMAIN, spfWorld(SPF), LABEL);
-  check('P1 subdomain matches root and passes for the IP: PASS', c1.status === 'PASS' && c1.recordsMatch === true && c1.evaluation.result === 'pass' && c1.generatedSubdomain === `${LABEL}.${DOMAIN}`, c1);
-  const c2 = await checkWildcardSpf(IP, DOMAIN, spfWorld(SPF, null), LABEL);
-  check('P2 subdomain has no SPF record: FAIL', c2.status === 'FAIL' && /no SPF record/.test(c2.reason), c2);
-  const c3 = await checkWildcardSpf(IP, DOMAIN, spfWorld(SPF, 'v=spf1 ip4:109.228.51.148 ~all'), LABEL);
-  check('P3 subdomain record differs from root: FAIL, both shown', c3.status === 'FAIL' && /does not match/.test(c3.reason) && c3.subdomainRecord.includes('~all'), c3);
-  const c4 = await checkWildcardSpf('203.0.113.9', DOMAIN, spfWorld(SPF), LABEL);
-  check('P4 IP not authorized by the policy: FAIL', c4.status === 'FAIL' && /does not pass/.test(c4.reason), c4);
-  const c5 = await checkWildcardSpf(IP, DOMAIN, mockDns({ txt: { [DOMAIN]: [[SPF], ['v=spf1 -all']] } }), LABEL);
-  check('P5 multiple SPF records on the root: FAIL', c5.status === 'FAIL' && /2 SPF records/.test(c5.reason), c5);
-  const c6 = await checkWildcardSpf(IP, DOMAIN, mockDns({ txt: { [DOMAIN]: [[SPF]] }, }), LABEL);
-  const timeoutDns = { ...mockDns({}), resolveTxt: async n => { if (n === DOMAIN) return [[SPF]]; throw Object.assign(new Error('t'), { code: 'ETIMEOUT' }); } };
-  const c7 = await checkWildcardSpf(IP, DOMAIN, timeoutDns, LABEL);
-  check('P6 DNS lookup error during SPF: FAIL with the error', c7.status === 'FAIL' && /ETIMEOUT/.test(c7.reason), c7);
-  const incDns = mockDns({ txt: {
-    [DOMAIN]: [['v=spf1 include:_spf.mailer.example -all']],
-    [`${LABEL}.${DOMAIN}`]: [['v=spf1 include:_spf.mailer.example -all']],
-    '_spf.mailer.example': [['v=spf1 ip4:109.228.51.0/24 -all']] } });
-  const c8 = await checkWildcardSpf(IP, DOMAIN, incDns, LABEL);
-  check('P7 include chain followed to a passing range: PASS', c8.status === 'PASS' && c8.evaluation.result === 'pass', c8);
-  const aDns = mockDns({ a: { [`${LABEL}.${DOMAIN}`]: [IP] }, txt: { [DOMAIN]: [['v=spf1 a -all']], [`${LABEL}.${DOMAIN}`]: [['v=spf1 a -all']] } });
-  const c9 = await checkWildcardSpf(IP, DOMAIN, aDns, LABEL);
-  check('P8 a mechanism resolves to the IP: PASS', c9.status === 'PASS', c9);
-  const incMissing = mockDns({ txt: { [DOMAIN]: [['v=spf1 include:gone.example -all']], [`${LABEL}.${DOMAIN}`]: [['v=spf1 include:gone.example -all']] } });
-  const c10 = await checkSpf(DOMAIN, IP, incMissing);
-  check('P9 include target missing: permerror, not pass', c10.result === 'permerror', c10);
+  // ---- check C: wildcard SPF (three mandatory requirements on the generated subdomain) ----
+  const GOOGLE = 'include:_spf.google.com';
+  const OUTLOOK = 'include:spf.protection.outlook.com';
+  const GOOD = `v=spf1 ip4:${IP} ${GOOGLE} -all`;
+  const ROOT_EXTRA = `v=spf1 ip4:${IP} ${OUTLOOK} ${GOOGLE} -all`;
+  // Root record is set separately; the subdomain records are the list given (one entry per TXT record).
+  const wildSub = (records, root = ROOT_EXTRA) => {
+    const txt = { [DOMAIN]: [[root]] };
+    if (records) txt[`${LABEL}.${DOMAIN}`] = records.map(r => [r]);
+    return mockDns({ txt });
+  };
+  const wild = (dns) => checkWildcardSpf(IP, DOMAIN, dns, LABEL);
+
+  // Spec example: root has extra mechanisms, subdomain meets all three requirements -> PASS.
+  const w1 = await wild(wildSub([GOOD]));
+  check('W1 spec example: root has extra includes, subdomain meets the three requirements -> PASS',
+    w1.status === 'PASS' && w1.requirements.ip && w1.requirements.include && w1.requirements.all, w1);
+  check('W2 root record is not compared: a different root policy still passes',
+    (await wild(wildSub([GOOD], 'v=spf1 ip4:203.0.113.1 ~all'))).status === 'PASS', '');
+  check('W3 additional mechanisms on the subdomain do not cause a failure',
+    (await wild(wildSub([`v=spf1 ip4:${IP} ${OUTLOOK} ${GOOGLE} -all`]))).status === 'PASS', '');
+
+  // Requirement 1: ip4 matching the assigned IP, exactly
+  const r1a = await wild(wildSub(['v=spf1 include:_spf.google.com -all']));
+  check('W4 missing ip4: FAIL, Requirement 1 named', r1a.status === 'FAIL' && /Requirement 1 failed/.test(r1a.reason) && !/Requirement [23] failed/.test(r1a.reason), r1a.reason);
+  const r1b = await wild(wildSub([`v=spf1 ip4:109.228.51.149 ${GOOGLE} -all`]));
+  check('W5 ip4 for a different IP: FAIL, Requirement 1 named', r1b.status === 'FAIL' && /Requirement 1 failed/.test(r1b.reason), r1b.reason);
+  const r1c = await wild(wildSub([`v=spf1 ip4:109.228.51.0/24 ${GOOGLE} -all`]));
+  check('W6 ip4 as a CIDR range instead of the exact IP: FAIL, Requirement 1', r1c.status === 'FAIL' && /Requirement 1 failed/.test(r1c.reason), r1c.reason);
+  const r1d = await wild(wildSub([`v=spf1 -ip4:${IP} ${GOOGLE} -all`]));
+  check('W7 ip4 with a deny qualifier: FAIL, Requirement 1', r1d.status === 'FAIL' && /Requirement 1 failed/.test(r1d.reason), r1d.reason);
+
+  // Requirement 2: include:_spf.google.com
+  const r2a = await wild(wildSub([`v=spf1 ip4:${IP} ${OUTLOOK} -all`]));
+  check('W8 missing Google include: FAIL, Requirement 2 named', r2a.status === 'FAIL' && /Requirement 2 failed/.test(r2a.reason) && !/Requirement 1 failed/.test(r2a.reason), r2a.reason);
+  const r2b = await wild(wildSub([`v=spf1 ip4:${IP} include:_spf.google.com.evil.example -all`]));
+  check('W9 look-alike include domain: FAIL, Requirement 2 named', r2b.status === 'FAIL' && /Requirement 2 failed/.test(r2b.reason), r2b.reason);
+  const r2c = await wild(wildSub([`v=spf1 ip4:${IP} -include:_spf.google.com -all`]));
+  check('W10 include with a deny qualifier: FAIL, Requirement 2', r2c.status === 'FAIL' && /Requirement 2 failed/.test(r2c.reason), r2c.reason);
+
+  // Requirement 3: -all as an actual mechanism
+  const r3a = await wild(wildSub([`v=spf1 ip4:${IP} ${GOOGLE} ~all`]));
+  check('W11 ~all instead of -all: FAIL, Requirement 3 names ~all', r3a.status === 'FAIL' && /Requirement 3 failed.*~all/.test(r3a.reason), r3a.reason);
+  const r3b = await wild(wildSub([`v=spf1 ip4:${IP} ${GOOGLE} ?all`]));
+  check('W12 ?all instead of -all: FAIL, Requirement 3', r3b.status === 'FAIL' && /Requirement 3 failed/.test(r3b.reason), r3b.reason);
+  const r3c = await wild(wildSub([`v=spf1 ip4:${IP} ${GOOGLE} exp=warn.example-all`]));
+  check('W13 "-all" only inside a modifier, not a mechanism: FAIL, Requirement 3', r3c.status === 'FAIL' && /Requirement 3 failed/.test(r3c.reason), r3c.reason);
+  const r3d = await wild(wildSub([`v=spf1 ip4:${IP} ${GOOGLE} redirect=_spf.example.com`]));
+  check('W14 no all mechanism and no -all: FAIL, Requirement 3', r3d.status === 'FAIL' && /Requirement 3 failed/.test(r3d.reason), r3d.reason);
+
+  // Several requirements missing at once are all reported
+  const many = await wild(wildSub(['v=spf1 -all']));
+  check('W15 several requirements missing: FAIL lists Requirements 1 and 2, not 3', many.status === 'FAIL' && /Requirement 1 failed/.test(many.reason) && /Requirement 2 failed/.test(many.reason) && !/Requirement 3 failed/.test(many.reason), many.reason);
+
+  // Record-level failures
+  check('W16 subdomain has no SPF record: FAIL', (await wild(wildSub(null))).status === 'FAIL', '');
+  const multi = await wild(wildSub([GOOD, 'v=spf1 -all']));
+  check('W17 multiple SPF records on the subdomain: FAIL', multi.status === 'FAIL' && /SPF records/.test(multi.reason), multi.reason);
+  const errDns = { ...wildSub([GOOD]), resolveTxt: async n => { if (n === DOMAIN) return [[ROOT_EXTRA]]; throw Object.assign(new Error('t'), { code: 'ETIMEOUT' }); } };
+  const timeout = await wild(errDns);
+  check('W18 DNS error on the subdomain: FAIL with the error', timeout.status === 'FAIL' && /ETIMEOUT/.test(timeout.reason), timeout.reason);
+  const malformed = await wild(wildSub([`v=spf1 ip4:${IP} ${GOOGLE} bad$term -all`]));
+  check('W19 malformed SPF term: FAIL, reported as malformed', malformed.status === 'FAIL' && /malformed/.test(malformed.reason), malformed.reason);
+  const v6 = await checkWildcardSpf('2001:db8::5', DOMAIN, wildSub(['v=spf1 ip6:2001:db8::5 include:_spf.google.com -all']), LABEL);
+  check('W20 IPv6 address uses ip6 and passes', v6.status === 'PASS', v6.reason);
+
   check('P10 ipInSpec: CIDR and IPv6 matching', ipInSpec('109.228.51.200', '109.228.51.0/24') && !ipInSpec('109.228.52.1', '109.228.51.0/24') && ipInSpec('2001:db8::5', '2001:db8::/32') && !ipInSpec('109.228.51.1', '2001:db8::/32'), '');
 
   // ---- check D: DKIM ----
