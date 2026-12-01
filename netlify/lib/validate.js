@@ -38,13 +38,26 @@ function normalizeDomain(domain) {
   return domain.toLowerCase().replace(/\.$/, '');
 }
 
-// Parses one "IP/DOMAIN" line. Returns { ok: true, ip, domain } or { ok: false, error }.
+// Looks like an IP by shape (used to tell the two values apart before full validation).
+function looksLikeIp(s) {
+  return /^[\d.]+$/.test(s) || (s.includes(':') && /^[0-9a-fA-F:.]+$/.test(s));
+}
+
+// Parses one line in any of IP/DOMAIN, IP,DOMAIN, DOMAIN,IP or DOMAIN/IP form.
+// The IP is detected from its shape, so the order does not matter. Returns { ok: true, ip, domain } or { ok: false, error }.
 function parseLine(raw) {
   const line = raw.trim();
-  const slash = line.indexOf('/');
-  if (slash < 0) return { ok: false, error: 'Expected IP/DOMAIN, for example 109.228.51.148/example.com' };
-  const ip = line.slice(0, slash).trim();
-  const domain = normalizeDomain(line.slice(slash + 1).trim());
+  if ((line.match(/[\/,]/g) || []).length !== 1) {
+    return { ok: false, error: 'Expected IP/DOMAIN, IP,DOMAIN, DOMAIN,IP or DOMAIN/IP' };
+  }
+  const sep = line.includes('/') ? '/' : ',';
+  const i = line.indexOf(sep);
+  const a = line.slice(0, i).trim(), b = line.slice(i + 1).trim();
+  const aIp = looksLikeIp(a), bIp = looksLikeIp(b);
+  if (aIp && bIp) return { ok: false, error: 'Both values are IP addresses; one of them must be a domain' };
+  if (!aIp && !bIp) return { ok: false, error: 'Neither value is an IP address' };
+  const ip = aIp ? a : b;
+  const domain = normalizeDomain(aIp ? b : a);
   if (!net.isIP(ip)) return { ok: false, error: `Invalid IP address "${ip}"` };
   if (!isPublicIp(ip)) return { ok: false, error: `Private or reserved IP address "${ip}" is not allowed` };
   if (!DOMAIN_RE.test(domain)) return { ok: false, error: `Invalid domain name "${domain}"` };
