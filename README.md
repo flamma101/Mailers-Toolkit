@@ -1,8 +1,8 @@
 # Mailers Toolkit
 
-Mailers Toolkit is a browser-based collection of utilities for email operations, data cleanup, testing, and mailbox setup. Open `index.html` directly or serve the repository with a local static server. No account or backend service is required.
+Mailers Toolkit is a browser-based collection of utilities for email operations, data cleanup, testing, and mailbox setup. Open `index.html` directly or serve the repository with a local static server. Most tools need no account or backend service.
 
-All processing happens in the browser. Imported and pasted data stays on the local device; it is not uploaded or sent to a server.
+Most tools process data in the browser, so imported and pasted data stays on the local device. The Server Readiness Checker sends submitted IP/domain entries to a hosted Netlify function to run its network checks.
 
 ## Included tools
 
@@ -28,6 +28,10 @@ All processing happens in the browser. Imported and pasted data stays on the loc
 
 - **Sending Speed Calculator** calculates the exact delay between messages needed to spread a send evenly across a selected period.
 
+### Server checks
+
+- **Server Readiness Checker** checks an IP/domain pair for reverse DNS, an SSL certificate, wildcard SPF, and DKIM. Enter one pair per line using `IP/DOMAIN`, `IP,DOMAIN`, `DOMAIN,IP`, or `DOMAIN/IP`. An entry is READY only when all four checks pass. You can recheck failed entries, stop a scan, export results as CSV or TXT, and copy failed entries.
+
 ### Mailbox tools
 
 - **Seed CSV Exporter** parses a Google Sheets HTML export, detects current and future sheet layouts, merges RDP cells, prioritizes mailbox values, and exports per-user CSV files or a single ZIP archive. Individual per-user downloads and an export-all option are available.
@@ -52,6 +56,8 @@ js/tools/html.js        HTML decoding and link removal
 js/tools/speed.js       Sending speed calculator
 js/tools/headers.js     Raw email header personalizer
 js/tools/seedcsv.js     Google Sheets HTML to seed CSV/ZIP exporter
+js/tools/readiness.js   Server readiness checker UI
+netlify/                Server-side readiness function and checks
 ico/                    Favicons and web-app manifest
 tests/                  Browser-level and unit test suites
 ```
@@ -94,6 +100,9 @@ The test runner reports each suite and exits with code `0` when every suite pass
 | `html.test.js` | HTML decoding, link removal, and sending-speed calculations |
 | `sc.test.js` | Seed CSV parsing, sheet layouts, RDP merging, proxy detection, CSV/ZIP output, invalid input, and full UI behavior |
 | `userdl.test.js` | Per-user Seed CSV downloads |
+| `readiness.test.js` | Server readiness check logic |
+| `readiness-function.test.js` | Readiness function request validation and responses |
+| `readiness-ui.test.js` | Readiness checker UI, scanning, rechecks, and exports |
 
 `tests/fixtures/` contains synthetic Google Sheets HTML exports and expected mailbox values. `tests/engine-body.js` contains the header-personalizer checks run by `engine.test.js`. Suite-generated CSV and ZIP files are written to the operating-system temporary directory.
 
