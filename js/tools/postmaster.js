@@ -3,7 +3,9 @@
 // The OAuth token stays in memory; only the Client ID and account labels are stored.
 
 const PM_API = 'https://gmailpostmastertools.googleapis.com/v2';
-const PM_SCOPE = 'https://www.googleapis.com/auth/postmaster.traffic.readonly';
+// ListDomains needs the broad postmaster scope; domainStats:query needs postmaster.traffic.readonly.
+// Both must be granted, or one of the two calls fails with ACCESS_TOKEN_SCOPE_INSUFFICIENT.
+const PM_SCOPE = 'https://www.googleapis.com/auth/postmaster https://www.googleapis.com/auth/postmaster.traffic.readonly';
 const PM_DAYS = 60;                 // days of history to query per domain
 const PM_SPAM_IS_PERCENT = false;   // v2 does not document the unit of spam_rate. Set true if values look like 0.12 for 0.12%.
 const PM_KEY_CLIENT = 'mt-pm-client';
