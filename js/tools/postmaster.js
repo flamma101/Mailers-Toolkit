@@ -11,17 +11,17 @@ const PM_SPAM_IS_PERCENT = false;   // v2 does not document the unit of spam_rat
 const PM_KEY_CLIENT = 'mt-pm-client';
 const PM_KEY_ACCOUNTS = 'mt-pm-accounts';
 const PM_DEMO = [
-  // account, domain (fictional), spam avg, spam latest, auth success avg, days with data
-  ['OT01', 'example-brand-a.com', .0004, .0003, .99, 60],
-  ['OT01', 'example-brand-b.com', .0013, .0016, .95, 60],
-  ['OT01', 'example-brand-c.com', .0031, .0036, .86, 58],
-  ['OT01', 'example-brand-d.com', .0002, .0002, .99, 60],
-  ['OT02', 'example-shop-e.de', .0009, .0008, .97, 60],
-  ['OT02', 'example-shop-f.fr', .0006, .0006, .95, 60],
-  ['OT02', 'example-shop-g.nl', .0038, .0044, .72, 60],
-  ['OT02', 'example-shop-h.co.uk', .0011, .0010, .98, 60],
-  ['OT03', 'example-travel-j.com', .0007, .0007, .97, 60],
-  ['OT03', 'example-travel-k.es', .0016, .0014, .92, 60],
+  // account, domain (fictional), spam avg, spam latest, spf, dkim, dmarc, days with data
+  ['OT01', 'example-brand-a.com', .0004, .0003, .99, .98, .99, 60],
+  ['OT01', 'example-brand-b.com', .0013, .0016, .96, .95, .92, 60],
+  ['OT01', 'example-brand-c.com', .0031, .0036, .88, .86, .79, 58],
+  ['OT01', 'example-brand-d.com', .0002, .0002, 1, .99, .99, 60],
+  ['OT02', 'example-shop-e.de', .0009, .0008, .97, .96, .98, 60],
+  ['OT02', 'example-shop-f.fr', .0006, .0006, .94, .95, .96, 60],
+  ['OT02', 'example-shop-g.nl', .0038, .0044, .71, .84, .66, 60],
+  ['OT02', 'example-shop-h.co.uk', .0011, .0010, .99, .99, .97, 60],
+  ['OT03', 'example-travel-j.com', .0007, .0007, .98, .97, .94, 60],
+  ['OT03', 'example-travel-k.es', .0016, .0014, .93, .90, .91, 60],
 ];
 
 // Session state. Module level, so switching tools and coming back keeps the data.
@@ -65,10 +65,11 @@ function pmClassify(r) {
     else if (r.spam >= 0.001) bump(1, 'Average spam rate above 0.1%');
   }
   if (r.latestSpam != null && r.latestSpam >= 0.003 && (r.spam == null || r.spam < 0.003)) bump(2, 'Latest day spam rate above 0.3%');
-  if (r.auth != null) {
-    if (r.auth < 0.8) bump(2, 'Authentication success under 80%');
-    else if (r.auth < 0.95) bump(1, 'Authentication success under 95%');
-  }
+  [['spf', 'SPF'], ['dkim', 'DKIM'], ['dmarc', 'DMARC']].forEach(([k, L]) => {
+    if (r[k] == null) return;
+    if (r[k] < 0.8) bump(2, L + ' pass rate under 80%');
+    else if (r[k] < 0.95) bump(1, L + ' pass rate under 95%');
+  });
   r.sev = sev; r.issues = issues;
   return r;
 }
@@ -146,9 +147,12 @@ async function pmQueryStats(domainName, token) {
   let page = '';
   do {
     const body = {
+      // AUTH_SUCCESS_RATE requires a filter per mechanism, so SPF, DKIM and DMARC are separate metrics.
       metricDefinitions: [
         { name: 'spam_rate', baseMetric: { standardMetric: 'SPAM_RATE' } },
-        { name: 'auth_success', baseMetric: { standardMetric: 'AUTH_SUCCESS_RATE' } },
+        { name: 'auth_spf', baseMetric: { standardMetric: 'AUTH_SUCCESS_RATE' }, filter: 'auth_type = "spf"' },
+        { name: 'auth_dkim', baseMetric: { standardMetric: 'AUTH_SUCCESS_RATE' }, filter: 'auth_type = "dkim"' },
+        { name: 'auth_dmarc', baseMetric: { standardMetric: 'AUTH_SUCCESS_RATE' }, filter: 'auth_type = "dmarc"' },
       ],
       timeQuery: pmTimeQuery(),
       aggregationGranularity: 'DAILY',
@@ -190,8 +194,8 @@ async function pmFetchAccount(acc, clientId) {
     try {
       const sum = pmSummarise(await pmQueryStats(name, t.token));
       const spam = sum.spam_rate || null;
-      const auth = sum.auth_success || null;
-      if (!spam && !auth) {
+      const spf = sum.auth_spf || null, dkim = sum.auth_dkim || null, dmarc = sum.auth_dmarc || null;
+      if (!spam && !spf && !dkim && !dmarc) {
         out.push({ account: acc.label, domain, error: 'No statistics in the last ' + PM_DAYS + ' days' });
         continue;
       }
@@ -199,8 +203,10 @@ async function pmFetchAccount(acc, clientId) {
         account: acc.label, domain,
         spam: spam ? pmSpamRatio(spam.avg) : null,
         latestSpam: spam ? pmSpamRatio(spam.latest) : null,
-        auth: auth ? auth.avg : null,
-        days: spam ? spam.days : (auth ? auth.days : 0),
+        spf: spf ? spf.avg : null,
+        dkim: dkim ? dkim.avg : null,
+        dmarc: dmarc ? dmarc.avg : null,
+        days: spam ? spam.days : (spf ? spf.days : 0),
       }));
     } catch (e) {
       out.push({ account: acc.label, domain, error: e.message });
@@ -243,8 +249,8 @@ function pmLoadDemo() {
   PM.demo = true;
   PM.accounts = PM.accounts.filter(a => !a.demo).concat(
     [...new Set(PM_DEMO.map(d => d[0]))].map(l => ({ id: 'demo-' + l, label: l, email: 'demo data', demo: true, status: 'ok' })));
-  PM.rows = PM_DEMO.map(([account, domain, spam, latestSpam, auth, days]) =>
-    pmClassify({ account, domain, spam, latestSpam, auth, days }));
+  PM.rows = PM_DEMO.map(([account, domain, spam, latestSpam, spf, dkim, dmarc, days]) =>
+    pmClassify({ account, domain, spam, latestSpam, spf, dkim, dmarc, days }));
   PM.updated = new Date();
   pmMsg('Showing demo data. These domains are fictional.', 'warn');
   pmRender();
@@ -260,7 +266,8 @@ function pmFiltered() {
   else if (PM.filter === 'ok') rows = rows.filter(r => r.sev === 0);
   const key = r => ({
     sev: r.sev, domain: r.domain, account: r.account,
-    spam: r.spam ?? -1, latest: r.latestSpam ?? -1, auth: r.auth ?? -1, days: r.days ?? 0,
+    spam: r.spam ?? -1, latest: r.latestSpam ?? -1,
+    spf: r.spf ?? -1, dkim: r.dkim ?? -1, dmarc: r.dmarc ?? -1, days: r.days ?? 0,
   })[PM.sort.k];
   const dir = PM.sort.dir;
   return rows.sort((a, b) => {
@@ -332,7 +339,9 @@ function pmRender() {
       <td class="pm-muted">${pmEsc(r.account)}</td>
       <td>${pmSpamCell(r.spam)}</td>
       <td>${pmSpamCell(r.latestSpam)}</td>
-      <td>${pmAuthCell(r.auth)}</td>
+      <td>${pmAuthCell(r.spf)}</td>
+      <td>${pmAuthCell(r.dkim)}</td>
+      <td>${pmAuthCell(r.dmarc)}</td>
       <td class="pm-num pm-muted">${r.days ?? '—'}</td>
     </tr>`).join('');
   pmQ('pm-empty').hidden = rows.length > 0;
@@ -375,11 +384,12 @@ function pmRenderAccounts() {
 function pmExportCsv() {
   const rows = pmFiltered();
   if (!rows.length) return pmMsg('Nothing to export yet.', 'err');
-  const head = ['Status', 'Domain', 'Account', 'Spam avg %', 'Spam latest %', 'Auth success %', 'Days of data', 'Issues'];
+  const head = ['Status', 'Domain', 'Account', 'Spam avg %', 'Spam latest %', 'SPF %', 'DKIM %', 'DMARC %', 'Days of data', 'Issues'];
   const pc = v => (v == null ? '' : (v * 100).toFixed(3));
+  const pr = v => (v == null ? '' : (v * 100).toFixed(1));
   const lines = rows.map(r => [
     r.sev === 2 ? 'Action' : r.sev === 1 ? 'Watch' : 'Healthy',
-    r.domain, r.account, pc(r.spam), pc(r.latestSpam), r.auth == null ? '' : (r.auth * 100).toFixed(1),
+    r.domain, r.account, pc(r.spam), pc(r.latestSpam), pr(r.spf), pr(r.dkim), pr(r.dmarc),
     r.days ?? '', r.issues.join('; '),
   ].map(v => `"${String(v).replace(/"/g, '""')}"`).join(','));
   const body = '\uFEFF' + [head.join(','), ...lines].join('\r\n');
@@ -516,7 +526,9 @@ function mountPostmaster(root) {
           <th data-k="account">Account<i></i></th>
           <th data-k="spam">Spam avg<i></i></th>
           <th data-k="latest">Spam latest<i></i></th>
-          <th data-k="auth">Auth success<i></i></th>
+          <th data-k="spf">SPF<i></i></th>
+          <th data-k="dkim">DKIM<i></i></th>
+          <th data-k="dmarc">DMARC<i></i></th>
           <th data-k="days">Days<i></i></th>
         </tr></thead>
         <tbody id="pm-tbody"></tbody>
