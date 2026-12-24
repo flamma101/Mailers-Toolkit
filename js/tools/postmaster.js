@@ -1,29 +1,28 @@
-// js/tools/postmaster.js: Postmaster Hub (UI). Reads Google Postmaster Tools data for every domain
-// in each connected account and shows one table, worst problems first. Runs in the browser; the
-// OAuth token stays in memory and the only stored values are the Client ID and account labels.
+// js/tools/postmaster.js: Postmaster Hub (UI). Reads Gmail Postmaster Tools API v2 statistics for every
+// domain in each connected account and shows one table, worst problems first. Runs in the browser.
+// The OAuth token stays in memory; only the Client ID and account labels are stored.
 
-const PM_API = 'https://gmailpostmastertools.googleapis.com/v1';
-const PM_SCOPE = 'https://www.googleapis.com/auth/postmaster.readonly';
+const PM_API = 'https://gmailpostmastertools.googleapis.com/v2';
+const PM_SCOPE = 'https://www.googleapis.com/auth/postmaster.traffic.readonly';
+const PM_DAYS = 60;                 // days of history to query per domain
+const PM_SPAM_IS_PERCENT = false;   // v2 does not document the unit of spam_rate. Set true if values look like 0.12 for 0.12%.
 const PM_KEY_CLIENT = 'mt-pm-client';
 const PM_KEY_ACCOUNTS = 'mt-pm-accounts';
-const PM_REP = { HIGH: 3, MEDIUM: 2, LOW: 1, BAD: 0 };
-const PM_REP_LABEL = { HIGH: 'High', MEDIUM: 'Medium', LOW: 'Low', BAD: 'Bad' };
 const PM_DEMO = [
-  // account, domain (fictional), spam ratio, domain rep, SPF, DKIM, DMARC, worst IP rep
-  ['OT01', 'example-brand-a.com', .0004, 'HIGH', .99, .98, .99, 'HIGH'],
-  ['OT01', 'example-brand-b.com', .0013, 'MEDIUM', .96, .97, .92, 'MEDIUM'],
-  ['OT01', 'example-brand-c.com', .0031, 'LOW', .88, .93, .79, 'LOW'],
-  ['OT01', 'example-brand-d.com', .0002, 'HIGH', 1, .99, .99, 'HIGH'],
-  ['OT02', 'example-shop-e.de', .0009, 'HIGH', .97, .96, .98, 'HIGH'],
-  ['OT02', 'example-shop-f.fr', .0006, 'MEDIUM', .94, .95, .96, 'HIGH'],
-  ['OT02', 'example-shop-g.nl', .0038, 'BAD', .71, .84, .66, 'BAD'],
-  ['OT02', 'example-shop-h.co.uk', .0011, 'HIGH', .99, .99, .97, 'MEDIUM'],
-  ['OT03', 'example-travel-j.com', .0007, 'HIGH', .98, .97, .94, 'HIGH'],
-  ['OT03', 'example-travel-k.es', .0016, 'MEDIUM', .93, .9, .91, 'MEDIUM'],
-  ['OT03', 'example-travel-l.it', .0002, null, null, null, null, null],
+  // account, domain (fictional), spam avg, spam latest, auth success avg, days with data
+  ['OT01', 'example-brand-a.com', .0004, .0003, .99, 60],
+  ['OT01', 'example-brand-b.com', .0013, .0016, .95, 60],
+  ['OT01', 'example-brand-c.com', .0031, .0036, .86, 58],
+  ['OT01', 'example-brand-d.com', .0002, .0002, .99, 60],
+  ['OT02', 'example-shop-e.de', .0009, .0008, .97, 60],
+  ['OT02', 'example-shop-f.fr', .0006, .0006, .95, 60],
+  ['OT02', 'example-shop-g.nl', .0038, .0044, .72, 60],
+  ['OT02', 'example-shop-h.co.uk', .0011, .0010, .98, 60],
+  ['OT03', 'example-travel-j.com', .0007, .0007, .97, 60],
+  ['OT03', 'example-travel-k.es', .0016, .0014, .92, 60],
 ];
 
-// Session state. Lives at module level so switching to another tool and back keeps the data.
+// Session state. Module level, so switching tools and coming back keeps the data.
 const PM = {
   accounts: pmLoadAccounts(),   // [{ id, label, email, demo?, status, error, count }]
   tokens: {},                   // account id -> { token, exp }, memory only
@@ -39,7 +38,10 @@ function pmLoadAccounts() {
   try { return JSON.parse(localStorage.getItem(PM_KEY_ACCOUNTS) || '[]'); } catch (e) { return []; }
 }
 function pmSaveAccounts() {
-  try { localStorage.setItem(PM_KEY_ACCOUNTS, JSON.stringify(PM.accounts.filter(a => !a.demo).map(({ id, label, email }) => ({ id, label, email })))); } catch (e) {}
+  try {
+    localStorage.setItem(PM_KEY_ACCOUNTS, JSON.stringify(
+      PM.accounts.filter(a => !a.demo).map(({ id, label, email }) => ({ id, label, email }))));
+  } catch (e) {}
 }
 function pmClientId() {
   try { return (localStorage.getItem(PM_KEY_CLIENT) || '').trim(); } catch (e) { return ''; }
@@ -49,6 +51,7 @@ function pmEsc(s) {
 }
 const pmPct = v => (v == null ? '—' : (v * 100).toFixed(2) + '%');
 const pmRatio = v => (v == null ? '—' : (v * 100).toFixed(1) + '%');
+const pmSpamRatio = v => (v == null ? null : (PM_SPAM_IS_PERCENT ? v / 100 : v));
 
 // Thresholds follow Google's published guidance. Change them here if the team uses stricter lines.
 function pmClassify(r) {
@@ -56,25 +59,16 @@ function pmClassify(r) {
   let sev = 0; // 0 healthy, 1 watch, 2 action
   const bump = (lvl, msg) => { sev = Math.max(sev, lvl); issues.push(msg); };
   if (r.spam != null) {
-    if (r.spam >= 0.003) bump(2, 'Spam rate above 0.3%');
-    else if (r.spam >= 0.001) bump(1, 'Spam rate above 0.1%');
+    if (r.spam >= 0.003) bump(2, 'Average spam rate above 0.3%');
+    else if (r.spam >= 0.001) bump(1, 'Average spam rate above 0.1%');
   }
-  if (r.reputation === 'BAD' || r.reputation === 'LOW') bump(2, 'Domain reputation ' + PM_REP_LABEL[r.reputation]);
-  else if (r.reputation === 'MEDIUM') bump(1, 'Domain reputation Medium');
-  [['spf', 'SPF'], ['dkim', 'DKIM'], ['dmarc', 'DMARC']].forEach(([k, L]) => {
-    if (r[k] == null) return;
-    if (r[k] < 0.8) bump(2, L + ' pass rate under 80%');
-    else if (r[k] < 0.95) bump(1, L + ' pass rate under 95%');
-  });
-  if (r.ip === 'BAD' || r.ip === 'LOW') bump(2, 'Worst IP reputation ' + PM_REP_LABEL[r.ip]);
-  else if (r.ip === 'MEDIUM') bump(1, 'IP reputation Medium');
+  if (r.latestSpam != null && r.latestSpam >= 0.003 && (r.spam == null || r.spam < 0.003)) bump(2, 'Latest day spam rate above 0.3%');
+  if (r.auth != null) {
+    if (r.auth < 0.8) bump(2, 'Authentication success under 80%');
+    else if (r.auth < 0.95) bump(1, 'Authentication success under 95%');
+  }
   r.sev = sev; r.issues = issues;
   return r;
-}
-
-function pmWorstIp(list) {
-  if (!list || !list.length) return null;
-  return list.map(x => x.reputation).reduce((a, b) => ((PM_REP[b] ?? 9) < (PM_REP[a] ?? 9) ? b : a));
 }
 
 /* ---------- Google sign-in and API ---------- */
@@ -108,9 +102,18 @@ async function pmSignIn(acc, clientId) {
   });
 }
 
-async function pmApi(path, token) {
-  const res = await fetch(PM_API + '/' + path, { headers: { Authorization: 'Bearer ' + token } });
-  if (!res.ok) throw new Error(path.split('/')[0] + ' returned HTTP ' + res.status);
+// GET or POST against the v2 API. Google's error message is shown so failures are readable.
+async function pmApi(path, token, body) {
+  const res = await fetch(PM_API + '/' + path, {
+    method: body ? 'POST' : 'GET',
+    headers: { Authorization: 'Bearer ' + token, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (!res.ok) {
+    let detail = '';
+    try { detail = (await res.json()).error?.message || ''; } catch (e) {}
+    throw new Error(`${path.split(/[/:?]/)[0]} HTTP ${res.status}${detail ? ': ' + detail : ''}`);
+  }
   return res.json();
 }
 
@@ -125,6 +128,54 @@ async function pmListDomains(token) {
   return names;
 }
 
+// Last PM_DAYS days, ending yesterday (today's data is usually incomplete).
+function pmDateRange() {
+  const end = new Date(Date.now() - 86400000);
+  const start = new Date(end.getTime() - (PM_DAYS - 1) * 86400000);
+  const d = x => ({ year: x.getUTCFullYear(), month: x.getUTCMonth() + 1, day: x.getUTCDate() });
+  return { startDate: d(start), endDate: d(end) };
+}
+
+// One POST per domain, both metrics, daily granularity, paged.
+async function pmQueryStats(domainName, token) {
+  const stats = [];
+  let page = '';
+  do {
+    const body = {
+      metricDefinitions: [
+        { name: 'spam_rate', baseMetric: { standardMetric: 'SPAM_RATE' } },
+        { name: 'auth_success', baseMetric: { standardMetric: 'AUTH_SUCCESS_RATE' } },
+      ],
+      timeQuery: { dateRange: pmDateRange() },
+      aggregationGranularity: 'DAILY',
+      pageSize: 200,
+      ...(page ? { pageToken: page } : {}),
+    };
+    const data = await pmApi(domainName + '/domainStats:query', token, body);
+    stats.push(...(data.domainStats || []));
+    page = data.nextPageToken || '';
+  } while (page);
+  return stats;
+}
+
+// Reduce daily values per metric to: average over the period, latest day, days with data.
+function pmSummarise(stats) {
+  const byMetric = {};
+  for (const s of stats) {
+    const v = s.value?.doubleValue ?? (s.value?.intValue != null ? Number(s.value.intValue) : null);
+    if (v == null || !s.date) continue;
+    const key = `${s.date.year}-${String(s.date.month).padStart(2, '0')}-${String(s.date.day).padStart(2, '0')}`;
+    (byMetric[s.metric] ||= []).push({ key, v });
+  }
+  const out = {};
+  for (const [metric, points] of Object.entries(byMetric)) {
+    points.sort((a, b) => a.key.localeCompare(b.key));
+    const avg = points.reduce((a, p) => a + p.v, 0) / points.length;
+    out[metric] = { avg, latest: points[points.length - 1].v, days: points.length };
+  }
+  return out;
+}
+
 async function pmFetchAccount(acc, clientId) {
   let t = PM.tokens[acc.id];
   if (!t || Date.now() > t.exp - 60000) { await pmSignIn(acc, clientId); t = PM.tokens[acc.id]; }
@@ -133,19 +184,22 @@ async function pmFetchAccount(acc, clientId) {
   for (const name of names) {
     const domain = name.replace(/^domains\//, '');
     try {
-      const ts = await pmApi(name + '/trafficStats?pageSize=1', t.token);
-      const s = (ts.trafficStats || [])[0] || {};
+      const sum = pmSummarise(await pmQueryStats(name, t.token));
+      const spam = sum.spam_rate || null;
+      const auth = sum.auth_success || null;
+      if (!spam && !auth) {
+        out.push({ account: acc.label, domain, error: 'No statistics in the last ' + PM_DAYS + ' days' });
+        continue;
+      }
       out.push(pmClassify({
         account: acc.label, domain,
-        reputation: s.domainReputation || null,
-        spam: s.userReportedSpamRatio ?? null,
-        spf: s.spfSuccessRatio ?? null,
-        dkim: s.dkimSuccessRatio ?? null,
-        dmarc: s.dmarcSuccessRatio ?? null,
-        ip: pmWorstIp(s.ipReputations),
+        spam: spam ? pmSpamRatio(spam.avg) : null,
+        latestSpam: spam ? pmSpamRatio(spam.latest) : null,
+        auth: auth ? auth.avg : null,
+        days: spam ? spam.days : (auth ? auth.days : 0),
       }));
     } catch (e) {
-      out.push({ account: acc.label, domain, error: e.message, sev: 1, issues: [e.message] });
+      out.push({ account: acc.label, domain, error: e.message });
     }
   }
   acc.count = names.length;
@@ -169,23 +223,24 @@ async function pmRefresh() {
     } catch (e) {
       acc.status = 'error'; acc.error = e.message;
     }
+    PM.rows = all;
     pmRender();
   }
   PM.rows = all;
   PM.updated = new Date();
   PM.running = false;
   pmRender();
-  pmMsg(all.length ? '' : 'No domains returned. Check that each account has verified domains in Postmaster Tools.', all.length ? '' : 'warn');
+  pmMsg(all.length ? '' : 'No domains returned. Check that each account has verified domains in Postmaster Tools.',
+        all.length ? '' : 'warn');
 }
 
 /* ---------- demo ---------- */
 function pmLoadDemo() {
   PM.demo = true;
   PM.accounts = PM.accounts.filter(a => !a.demo).concat(
-    [...new Set(PM_DEMO.map(d => d[0]))].map(l => ({ id: 'demo-' + l, label: l, email: 'demo data', demo: true, status: 'ok' }))
-  );
-  PM.rows = PM_DEMO.map(([account, domain, spam, reputation, spf, dkim, dmarc, ip]) =>
-    pmClassify({ account, domain, reputation, spam, spf, dkim, dmarc, ip }));
+    [...new Set(PM_DEMO.map(d => d[0]))].map(l => ({ id: 'demo-' + l, label: l, email: 'demo data', demo: true, status: 'ok' })));
+  PM.rows = PM_DEMO.map(([account, domain, spam, latestSpam, auth, days]) =>
+    pmClassify({ account, domain, spam, latestSpam, auth, days }));
   PM.updated = new Date();
   pmMsg('Showing demo data. These domains are fictional.', 'warn');
   pmRender();
@@ -201,8 +256,7 @@ function pmFiltered() {
   else if (PM.filter === 'ok') rows = rows.filter(r => r.sev === 0);
   const key = r => ({
     sev: r.sev, domain: r.domain, account: r.account,
-    reputation: PM_REP[r.reputation] ?? -1, spam: r.spam ?? -1,
-    spf: r.spf ?? -1, dkim: r.dkim ?? -1, dmarc: r.dmarc ?? -1, ip: PM_REP[r.ip] ?? -1,
+    spam: r.spam ?? -1, latest: r.latestSpam ?? -1, auth: r.auth ?? -1, days: r.days ?? 0,
   })[PM.sort.k];
   const dir = PM.sort.dir;
   return rows.sort((a, b) => {
@@ -227,20 +281,15 @@ function pmPill(sev) {
     : sev === 1 ? '<span class="pm-pill pm-warn">Watch</span>'
     : '<span class="pm-pill pm-ok">Healthy</span>';
 }
-function pmRepPill(r) {
-  if (!r) return '<span class="pm-pill pm-na">—</span>';
-  const cls = { HIGH: 'pm-ok', MEDIUM: 'pm-warn', LOW: 'pm-bad', BAD: 'pm-bad' }[r];
-  return `<span class="pm-pill ${cls}">${PM_REP_LABEL[r]}</span>`;
-}
-function pmPassCell(v) {
-  if (v == null) return '<span class="pm-muted">—</span>';
-  const cls = v >= .95 ? 'pm-ok' : v >= .8 ? 'pm-warn' : 'pm-bad';
-  return `<span class="pm-bar"><i class="${cls}" style="width:${Math.round(v * 100)}%"></i></span><span class="pm-num">${pmRatio(v)}</span>`;
-}
 function pmSpamCell(v) {
   if (v == null) return '<span class="pm-muted">—</span>';
   const cls = v >= .003 ? 'pm-bad' : v >= .001 ? 'pm-warn' : 'pm-ok';
   return `<span class="pm-num pm-strong ${cls}">${pmPct(v)}</span>`;
+}
+function pmAuthCell(v) {
+  if (v == null) return '<span class="pm-muted">—</span>';
+  const cls = v >= .95 ? 'pm-ok' : v >= .8 ? 'pm-warn' : 'pm-bad';
+  return `<span class="pm-bar"><i class="${cls}" style="width:${Math.round(v * 100)}%"></i></span><span class="pm-num">${pmRatio(v)}</span>`;
 }
 
 function pmRender() {
@@ -268,7 +317,8 @@ function pmRender() {
 
   const sel = pmQ('pm-acct');
   const accts = [...new Set(PM.rows.map(r => r.account))].sort();
-  sel.innerHTML = '<option value="">All accounts</option>' + accts.map(a => `<option value="${pmEsc(a)}"${a === PM.acct ? ' selected' : ''}>${pmEsc(a)}</option>`).join('');
+  sel.innerHTML = '<option value="">All accounts</option>' +
+    accts.map(a => `<option value="${pmEsc(a)}"${a === PM.acct ? ' selected' : ''}>${pmEsc(a)}</option>`).join('');
 
   const rows = pmFiltered();
   pmQ('pm-tbody').innerHTML = rows.map(r => `
@@ -276,12 +326,10 @@ function pmRender() {
       <td>${pmPill(r.sev)}</td>
       <td class="pm-dom" title="${pmEsc(r.issues.join('; ')) || 'No issues'}">${pmEsc(r.domain)}</td>
       <td class="pm-muted">${pmEsc(r.account)}</td>
-      <td>${pmRepPill(r.reputation)}</td>
       <td>${pmSpamCell(r.spam)}</td>
-      <td>${pmPassCell(r.spf)}</td>
-      <td>${pmPassCell(r.dkim)}</td>
-      <td>${pmPassCell(r.dmarc)}</td>
-      <td>${pmRepPill(r.ip)}</td>
+      <td>${pmSpamCell(r.latestSpam)}</td>
+      <td>${pmAuthCell(r.auth)}</td>
+      <td class="pm-num pm-muted">${r.days ?? '—'}</td>
     </tr>`).join('');
   pmQ('pm-empty').hidden = rows.length > 0;
   pmQ('pm-empty').textContent = all.length
@@ -293,7 +341,10 @@ function pmRender() {
     i.textContent = active ? (PM.sort.dir > 0 ? ' ▲' : ' ▼') : '';
   });
 
-  pmQ('pm-status').textContent = `${PM.updated ? 'Updated ' + PM.updated.toLocaleString() : 'Not refreshed yet'} · showing ${rows.length} of ${all.length}`;
+  const errText = PM.rows.filter(r => r.error).map(r => `${r.domain}: ${r.error}`).slice(0, 3).join(' · ');
+  pmQ('pm-status').textContent =
+    `${PM.updated ? 'Updated ' + PM.updated.toLocaleString() : 'Not refreshed yet'} · showing ${rows.length} of ${all.length}` +
+    (errText ? ' · ' + errText : '');
   pmQ('pm-refresh').disabled = PM.running;
   pmQ('pm-csv').disabled = !all.length;
   pmRenderAccounts();
@@ -320,12 +371,12 @@ function pmRenderAccounts() {
 function pmExportCsv() {
   const rows = pmFiltered();
   if (!rows.length) return pmMsg('Nothing to export yet.', 'err');
-  const head = ['Status', 'Domain', 'Account', 'Domain reputation', 'Spam rate %', 'SPF %', 'DKIM %', 'DMARC %', 'Worst IP reputation', 'Issues'];
-  const pc = v => (v == null ? '' : (v * 100).toFixed(2));
+  const head = ['Status', 'Domain', 'Account', 'Spam avg %', 'Spam latest %', 'Auth success %', 'Days of data', 'Issues'];
+  const pc = v => (v == null ? '' : (v * 100).toFixed(3));
   const lines = rows.map(r => [
     r.sev === 2 ? 'Action' : r.sev === 1 ? 'Watch' : 'Healthy',
-    r.domain, r.account, PM_REP_LABEL[r.reputation] || '', pc(r.spam), pc(r.spf), pc(r.dkim), pc(r.dmarc),
-    PM_REP_LABEL[r.ip] || '', r.issues.join('; '),
+    r.domain, r.account, pc(r.spam), pc(r.latestSpam), r.auth == null ? '' : (r.auth * 100).toFixed(1),
+    r.days ?? '', r.issues.join('; '),
   ].map(v => `"${String(v).replace(/"/g, '""')}"`).join(','));
   const body = '\uFEFF' + [head.join(','), ...lines].join('\r\n');
   const a = document.createElement('a');
@@ -379,7 +430,7 @@ function mountPostmaster(root) {
     [data-theme=dark] .pm{--warn:#e3b341;--bad:#f08a8a;--ok:#7fbfa8}
     .pm .pm-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
     .pm .pm-muted{color:var(--muted)} .pm .pm-small{font-size:12.5px}
-    .pm .pm-ok{color:var(--ok)} .pm .pm-warn{color:var(--warn)} .pm .pm-bad{color:var(--bad)} .pm .pm-na{color:var(--muted)}
+    .pm .pm-ok{color:var(--ok)} .pm .pm-warn{color:var(--warn)} .pm .pm-bad{color:var(--bad)}
     .pm .pm-strong{font-weight:600}
     .pm .pm-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:14px 0}
     .pm .pm-card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px 14px}
@@ -391,7 +442,7 @@ function mountPostmaster(root) {
     .pm .pm-chip.on{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
     .pm .pm-chip span{margin-left:6px;opacity:.7;font-variant-numeric:tabular-nums}
     .pm .pm-tablewrap{overflow-x:auto;border:1px solid var(--line);border-radius:8px}
-    .pm table{width:100%;border-collapse:collapse;font-size:13px;min-width:860px}
+    .pm table{width:100%;border-collapse:collapse;font-size:13px;min-width:760px}
     .pm th,.pm td{padding:9px 12px;text-align:left;border-bottom:1px solid var(--line);white-space:nowrap}
     .pm th{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;cursor:pointer;user-select:none;background:var(--card)}
     .pm th:hover{color:var(--ink)}
@@ -400,7 +451,7 @@ function mountPostmaster(root) {
     .pm .pm-dom{font-weight:600}
     .pm .pm-num{font-variant-numeric:tabular-nums}
     .pm .pm-pill{display:inline-block;padding:1px 9px;border-radius:999px;font-size:12px;font-weight:600;border:1px solid currentColor}
-    .pm .pm-pill.pm-ok{background:transparent}
+    .pm .pm-pill.pm-ok{color:var(--ok)} .pm .pm-pill.pm-warn{color:var(--warn)} .pm .pm-pill.pm-bad{color:var(--bad)}
     .pm .pm-bar{display:inline-block;width:70px;height:6px;border-radius:4px;background:var(--line);overflow:hidden;vertical-align:middle;margin-right:8px}
     .pm .pm-bar i{display:block;height:100%}
     .pm .pm-bar i.pm-ok{background:var(--ok)} .pm .pm-bar i.pm-warn{background:var(--warn)} .pm .pm-bar i.pm-bad{background:var(--bad)}
@@ -411,11 +462,10 @@ function mountPostmaster(root) {
     .pm .pm-panel{border:1px solid var(--line);border-radius:8px;padding:14px;margin:10px 0;display:flex;flex-direction:column;gap:12px}
     .pm .pm-acc{border:1px solid var(--line);border-radius:8px;padding:10px 12px;background:var(--card)}
     .pm .pm-acc-top{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
-    .pm input[type=text],.pm input[type=email],.pm select{min-width:180px}
   </style>
   <div class="pm">
     <header class="head"><h1>Postmaster Hub</h1>
-      <p>Every domain from every account in one table, worst problems first. Data comes straight from Google Postmaster Tools into your browser.</p>
+      <p>Every domain from every account in one table, worst problems first. Reads Gmail Postmaster Tools API v2 directly into your browser.</p>
       <details class="how"><summary>How to use</summary><ol>
         <li>Open Accounts and paste the OAuth Client ID once.</li>
         <li>Add each Google account with a label. Each account signs in separately.</li>
@@ -435,7 +485,7 @@ function mountPostmaster(root) {
       <label class="field"><span>Google OAuth Client ID (one for the whole tool)</span>
         <div class="row actions"><input type="text" id="pm-client" placeholder="xxxxxxxx.apps.googleusercontent.com" autocomplete="off" style="flex:1;min-width:260px"><button id="pm-save-client">Save</button></div>
       </label>
-      <p class="pm-muted pm-small">Create it in Google Cloud Console, enable the Gmail Postmaster Tools API, and add this site's origin as an authorized JavaScript origin. Only the Client ID and account labels are saved in this browser; tokens are not stored.</p>
+      <p class="pm-muted pm-small">Create a Web application OAuth client in Google Cloud Console, enable the Gmail Postmaster Tools API, and add this site's origin as an authorized JavaScript origin. Only the Client ID and account labels are saved in this browser; tokens are not stored.</p>
       <div class="row actions">
         <input type="text" id="pm-label" placeholder="Label, e.g. OT01">
         <input type="email" id="pm-email" placeholder="Google account email" autocomplete="off">
@@ -460,12 +510,10 @@ function mountPostmaster(root) {
           <th data-k="sev">Status<i></i></th>
           <th data-k="domain">Domain<i></i></th>
           <th data-k="account">Account<i></i></th>
-          <th data-k="reputation">Domain rep.<i></i></th>
-          <th data-k="spam">Spam rate<i></i></th>
-          <th data-k="spf">SPF<i></i></th>
-          <th data-k="dkim">DKIM<i></i></th>
-          <th data-k="dmarc">DMARC<i></i></th>
-          <th data-k="ip">Worst IP rep.<i></i></th>
+          <th data-k="spam">Spam avg<i></i></th>
+          <th data-k="latest">Spam latest<i></i></th>
+          <th data-k="auth">Auth success<i></i></th>
+          <th data-k="days">Days<i></i></th>
         </tr></thead>
         <tbody id="pm-tbody"></tbody>
       </table>
@@ -504,7 +552,7 @@ function mountPostmaster(root) {
     const th = e.target.closest('th[data-k]');
     if (!th) return;
     const k = th.dataset.k;
-    PM.sort = { k, dir: PM.sort.k === k ? -PM.sort.dir : (k === 'sev' || k === 'spam' ? -1 : 1) };
+    PM.sort = { k, dir: PM.sort.k === k ? -PM.sort.dir : (k === 'sev' || k === 'spam' || k === 'latest' ? -1 : 1) };
     pmRender();
   };
 
@@ -514,5 +562,5 @@ function mountPostmaster(root) {
 
 const POSTMASTER_TOOLS = [
   { id: 'postmaster', group: 'Deliverability', name: 'Postmaster Hub', mount: mountPostmaster,
-    desc: 'All domains from all accounts in one table, from Google Postmaster Tools. Worst problems first.' },
+    desc: 'All domains from all accounts in one table, from Gmail Postmaster Tools API v2. Worst problems first.' },
 ];
