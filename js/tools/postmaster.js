@@ -11,7 +11,11 @@ const PM_SPAM_IS_PERCENT = false;   // v2 does not document the unit of spam_rat
 const PM_KEY_CLIENT = 'mt-pm-client';
 const PM_KEY_ACCOUNTS = 'mt-pm-accounts';
 // Apps Script web app that serves the hourly Postmaster snapshot. Teammates see live data with no sign-in.
-const PM_LIVE_URL = 'https://script.google.com/macros/s/AKfycbxoatOV2AeYZ-ZRPHw8LzetoQuSZLHs25O7A5ycJpHb50v03qUq2YJ7R2gmiegmDdmOAg/exec';
+const PM_LIVE_URLS = [
+  'https://script.google.com/macros/s/AKfycbxoatOV2AeYZ-ZRPHw8LzetoQuSZLHs25O7A5ycJpHb50v03qUq2YJ7R2gmiegmDdmOAg/exec',
+  'https://script.google.com/macros/s/AKfycbyFPtzxLz7cFJEns1jZYHIEN_mf6jqxihQ7GsqpA2L-5gyFEih7E8qXY3205DaPuBZ2kw/exec',
+  'https://script.google.com/macros/s/AKfycbwZHrdDpWmxOPIJ84baiBcI0PrzUYy7MuO4vGGysXlMn_39hS5qbsFhGRk1Lxe7WI6j/exec',
+];
 const PM_DEMO = [
   // account, domain (fictional), spam avg, spam latest, spf, dkim, dmarc, days with data
   ['OT01', 'example-brand-a.com', .0004, .0003, .99, .98, .99, 60],
@@ -439,20 +443,20 @@ function pmAccountAction(btn) {
 
 /* ---------- live snapshot ---------- */
 function pmLoadLive() {
-  if (!PM_LIVE_URL) return;
-  pmMsg('Loading live snapshot…');
-  return fetch(PM_LIVE_URL, { cache: 'no-store' })
-    .then(r => { if (!r.ok) throw new Error('Snapshot HTTP ' + r.status); return r.json(); })
-    .then(snap => {
-      PM.rows = snap.rows.map(r => r.error
+  if (!PM_LIVE_URLS.length) return;
+  pmMsg('Loading live snapshots…');
+  return Promise.all(PM_LIVE_URLS.map(u =>
+      fetch(u, { cache: 'no-store' }).then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })))
+    .then(snaps => {
+      PM.rows = snaps.flatMap(snap => snap.rows.map(r => r.error
         ? { account: snap.label, domain: r.domain, error: r.error }
-        : pmClassify({ account: snap.label, ...r }));
-      PM.updated = new Date(snap.updated);
+        : pmClassify({ account: snap.label, ...r })));
+      PM.updated = new Date(Math.min(...snaps.map(s => Date.parse(s.updated))));
       PM.demo = false;
-      pmMsg('Live snapshot loaded. It refreshes every hour.');
+      pmMsg('Live snapshots loaded. Each refreshes every hour.');
       pmRender();
     })
-    .catch(e => pmMsg('Could not load the live snapshot: ' + e.message, 'err'));
+    .catch(e => pmMsg('Could not load a live snapshot: ' + e.message, 'err'));
 }
 
 /* ---------- mount ---------- */
