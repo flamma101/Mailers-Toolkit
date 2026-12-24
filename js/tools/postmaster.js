@@ -114,7 +114,8 @@ async function pmApi(path, token, body) {
   if (!res.ok) {
     let detail = '';
     try { detail = (await res.json()).error?.message || ''; } catch (e) {}
-    throw new Error(`${path.split(/[/:?]/)[0]} HTTP ${res.status}${detail ? ': ' + detail : ''}`);
+    const endpoint = path.replace(/\?.*$/, '').replace(/^domains\/[^/]+/, 'domains/…');
+    throw new Error(`${endpoint} HTTP ${res.status}${detail ? ': ' + detail : ''}`);
   }
   return res.json();
 }
@@ -130,12 +131,13 @@ async function pmListDomains(token) {
   return names;
 }
 
-// Last PM_DAYS days, ending yesterday (today's data is usually incomplete).
-function pmDateRange() {
+// TimeQuery per the v2 reference: timeQuery.dateRanges.dateRanges[{ start, end }], both inclusive.
+// Covers the last PM_DAYS days, ending yesterday (today's data is usually incomplete).
+function pmTimeQuery() {
   const end = new Date(Date.now() - 86400000);
   const start = new Date(end.getTime() - (PM_DAYS - 1) * 86400000);
   const d = x => ({ year: x.getUTCFullYear(), month: x.getUTCMonth() + 1, day: x.getUTCDate() });
-  return { startDate: d(start), endDate: d(end) };
+  return { dateRanges: { dateRanges: [{ start: d(start), end: d(end) }] } };
 }
 
 // One POST per domain, both metrics, daily granularity, paged.
@@ -148,7 +150,7 @@ async function pmQueryStats(domainName, token) {
         { name: 'spam_rate', baseMetric: { standardMetric: 'SPAM_RATE' } },
         { name: 'auth_success', baseMetric: { standardMetric: 'AUTH_SUCCESS_RATE' } },
       ],
-      timeQuery: { dateRange: pmDateRange() },
+      timeQuery: pmTimeQuery(),
       aggregationGranularity: 'DAILY',
       pageSize: 200,
       ...(page ? { pageToken: page } : {}),
