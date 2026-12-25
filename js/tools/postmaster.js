@@ -122,7 +122,9 @@ async function pmApi(path, token, body) {
     let detail = '';
     try { detail = (await res.json()).error?.message || ''; } catch (e) {}
     const endpoint = path.replace(/\?.*$/, '').replace(/^domains\/[^/]+/, 'domains/…');
-    throw new Error(`${endpoint} HTTP ${res.status}${detail ? ': ' + detail : ''}`);
+    const err = new Error(`${endpoint} HTTP ${res.status}${detail ? ': ' + detail : ''}`);
+    err.status = res.status;
+    throw err;
   }
   return res.json();
 }
@@ -148,36 +150,84 @@ function pmTimeQuery() {
 }
 
 // One POST per domain, both metrics, daily granularity, paged.
-async function pmQueryStats(domainName, token) {
-  const stats = [];
-  let page = '';
-  do {
-    const body = {
-      // AUTH_SUCCESS_RATE requires a filter per mechanism, so SPF, DKIM and DMARC are separate metrics.
-      metricDefinitions: [
-        { name: 'spam_rate', baseMetric: { standardMetric: 'SPAM_RATE' } },
-        { name: 'auth_spf', baseMetric: { standardMetric: 'AUTH_SUCCESS_RATE' }, filter: 'auth_type = "spf"' },
-        { name: 'auth_dkim', baseMetric: { standardMetric: 'AUTH_SUCCESS_RATE' }, filter: 'auth_type = "dkim"' },
-        { name: 'auth_dmarc', baseMetric: { standardMetric: 'AUTH_SUCCESS_RATE' }, filter: 'auth_type = "dmarc"' },
-      ],
-      timeQuery: pmTimeQuery(),
-      aggregationGranularity: 'DAILY',
-      pageSize: 200,
-      ...(page ? { pageToken: page } : {}),
-    };
-    const data = await pmApi(domainName + '/domainStats:query', token, body);
-    stats.push(...(data.domainStats || []));
-    page = data.nextPageToken || '';
-  } while (page);
-  return stats;
+// AUTH_SUCCESS_RATE requires a filter per mechanism, so SPF, DKIM and DMARC are separate metrics.
+const PM_METRICS = [
+  { name: 'spam_rate', baseMetric: { standardMetric: 'SPAM_RATE' } },
+  { name: 'auth_spf', baseMetric: { standardMetric: 'AUTH_SUCCESS_RATE' }, filter: 'auth_type = "spf"' },
+  { name: 'auth_dkim', baseMetric: { standardMetric: 'AUTH_SUCCESS_RATE' }, filter: 'auth_type = "dkim"' },
+  { name: 'auth_dmarc', baseMetric: { standardMetric: 'AUTH_SUCCESS_RATE' }, filter: 'auth_type = "dmarc"' },
+];
+const PM_BATCH_MAX = 100;   // maximum domain requests per batchQuery call
+const PM_MAX_ROUNDS = 50;   // safety limit on pagination rounds
+
+// One entry inside batchQuery's "requests": one domain, one page.
+function pmRequest(parent, pageToken) {
+  return {
+    parent,
+    metricDefinitions: PM_METRICS,
+    timeQuery: pmTimeQuery(),
+    aggregationGranularity: 'DAILY',
+    pageSize: 200,
+    ...(pageToken ? { pageToken } : {}),
+  };
+}
+
+// Fetches statistics for many domains of ONE account (one token). Returns Map: domain name -> { stats, error }.
+// A domain error or a failed batch marks only the affected domains. An auth failure (401/403) throws,
+// because every domain of that account would fail the same way.
+async function pmBatchStats(names, token) {
+  const result = new Map(names.map(n => [n, { stats: [], error: null }]));
+  let pending = names.map(n => ({ name: n, pageToken: '' }));
+  let rounds = 0;
+  while (pending.length) {
+    if (++rounds > PM_MAX_ROUNDS) {
+      pending.forEach(p => { result.get(p.name).error = 'Pagination did not finish after ' + PM_MAX_ROUNDS + ' rounds'; });
+      break;
+    }
+    const next = [];
+    for (let i = 0; i < pending.length; i += PM_BATCH_MAX) {
+      const chunk = pending.slice(i, i + PM_BATCH_MAX);
+      let data;
+      try {
+        data = await pmApi('domainStats:batchQuery', token, {
+          requests: chunk.map(p => pmRequest(p.name, p.pageToken)),
+        });
+      } catch (e) {
+        if (e.status === 401 || e.status === 403) throw e;
+        chunk.forEach(p => { result.get(p.name).error = 'Batch request failed: ' + e.message; });
+        continue;
+      }
+      const results = data.results || [];
+      chunk.forEach((p, idx) => {
+        const entry = result.get(p.name);
+        const r = results[idx];                       // results[i] belongs to requests[i]
+        if (!r) { entry.error = 'No result returned for this domain'; return; }
+        if (r.error) { entry.error = 'Domain error: ' + (r.error.message || r.error.code || 'unknown'); return; }
+        const resp = r.response || {};
+        entry.stats.push(...(resp.domainStats || []));
+        if (resp.nextPageToken) next.push({ name: p.name, pageToken: resp.nextPageToken });
+      });
+    }
+    pending = next;
+  }
+  return result;
 }
 
 // Reduce daily values per metric to: average over the period, latest day, days with data.
+// Protobuf JSON omits fields whose value is the default (0), so a zero measurement can arrive as an empty
+// value object. An absent value is missing data (null). Zero is never converted to null.
+function pmNumericValue(value) {
+  if (value == null) return null;
+  if (value.doubleValue != null) return Number(value.doubleValue);
+  if (value.intValue != null) return Number(value.intValue);
+  return 0;
+}
+
 function pmSummarise(stats) {
   const byMetric = {};
   for (const s of stats) {
-    const v = s.value?.doubleValue ?? (s.value?.intValue != null ? Number(s.value.intValue) : null);
-    if (v == null || !s.date) continue;
+    const v = pmNumericValue(s.value);
+    if (v === null || !s.date) continue;
     const key = `${s.date.year}-${String(s.date.month).padStart(2, '0')}-${String(s.date.day).padStart(2, '0')}`;
     (byMetric[s.metric] ||= []).push({ key, v });
   }
@@ -190,34 +240,37 @@ function pmSummarise(stats) {
   return out;
 }
 
+// Builds one dashboard row from a domain's collected daily statistics. Zero stays zero; absent metrics stay null.
+function pmRowFromStats(label, domain, stats) {
+  const sum = pmSummarise(stats);
+  const spam = sum.spam_rate ?? null;
+  const spf = sum.auth_spf ?? null, dkim = sum.auth_dkim ?? null, dmarc = sum.auth_dmarc ?? null;
+  if (spam === null && spf === null && dkim === null && dmarc === null) {
+    return { account: label, domain, error: 'No statistics in the last ' + PM_DAYS + ' days' };
+  }
+  return pmClassify({
+    account: label, domain,
+    spam: spam === null ? null : pmSpamRatio(spam.avg),
+    latestSpam: spam === null ? null : pmSpamRatio(spam.latest),
+    spf: spf === null ? null : spf.avg,
+    dkim: dkim === null ? null : dkim.avg,
+    dmarc: dmarc === null ? null : dmarc.avg,
+    days: spam !== null ? spam.days : (spf !== null ? spf.days : 0),
+  });
+}
+
+// One account = one token. Its domains are batched only with each other.
 async function pmFetchAccount(acc, clientId) {
   let t = PM.tokens[acc.id];
   if (!t || Date.now() > t.exp - 60000) { await pmSignIn(acc, clientId); t = PM.tokens[acc.id]; }
   const names = await pmListDomains(t.token);
-  const out = [];
-  for (const name of names) {
+  const byDomain = await pmBatchStats(names, t.token);   // throws only on auth failure for this account
+  const out = names.map(name => {
     const domain = name.replace(/^domains\//, '');
-    try {
-      const sum = pmSummarise(await pmQueryStats(name, t.token));
-      const spam = sum.spam_rate || null;
-      const spf = sum.auth_spf || null, dkim = sum.auth_dkim || null, dmarc = sum.auth_dmarc || null;
-      if (!spam && !spf && !dkim && !dmarc) {
-        out.push({ account: acc.label, domain, error: 'No statistics in the last ' + PM_DAYS + ' days' });
-        continue;
-      }
-      out.push(pmClassify({
-        account: acc.label, domain,
-        spam: spam ? pmSpamRatio(spam.avg) : null,
-        latestSpam: spam ? pmSpamRatio(spam.latest) : null,
-        spf: spf ? spf.avg : null,
-        dkim: dkim ? dkim.avg : null,
-        dmarc: dmarc ? dmarc.avg : null,
-        days: spam ? spam.days : (spf ? spf.days : 0),
-      }));
-    } catch (e) {
-      out.push({ account: acc.label, domain, error: e.message });
-    }
-  }
+    const res = byDomain.get(name);
+    if (res.error) return { account: acc.label, domain, error: res.error };
+    return pmRowFromStats(acc.label, domain, res.stats);
+  });
   acc.count = names.length;
   return out;
 }
