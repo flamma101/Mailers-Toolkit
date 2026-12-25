@@ -2,7 +2,7 @@
 
 Mailers Toolkit is a browser-based collection of utilities for email operations, data cleanup, testing, and mailbox setup. Open `index.html` directly or serve the repository with a local static server. Most tools need no account or backend service.
 
-Most tools process data in the browser, so imported and pasted data stays on the local device. The Server Readiness Checker sends submitted IP/domain entries to a hosted Netlify function to run its network checks.
+Most tools process data in the browser, so imported and pasted data stays on the local device. The Server Readiness Checker sends submitted IP/domain entries to a hosted Netlify function to run its network checks. The Postmaster Hub may request Gmail Postmaster Tools data with Google OAuth or load configured live/demo snapshot data from Apps Script web apps.
 
 ## Included tools
 
@@ -36,6 +36,10 @@ Most tools process data in the browser, so imported and pasted data stays on the
 
 - **Seed CSV Exporter** parses a Google Sheets HTML export, detects current and future sheet layouts, merges RDP cells, prioritizes mailbox values, and exports per-user CSV files or a single ZIP archive. Individual per-user downloads and an export-all option are available.
 
+### Deliverability
+
+- **Postmaster Hub** displays Gmail Postmaster Tools data for all domains across connected accounts in one severity-sorted table. It shows spam-rate averages and latest values, SPF/DKIM/DMARC authentication rates, and available account/domain metadata. Google OAuth sign-in can be configured with a browser Client ID; OAuth tokens stay in memory, while account labels and emails are stored locally in the browser.
+
 ## Using the app
 
 1. Open `index.html` in a modern browser, or serve the repository as a static site.
@@ -57,6 +61,7 @@ js/tools/speed.js       Sending speed calculator
 js/tools/headers.js     Raw email header personalizer
 js/tools/seedcsv.js     Google Sheets HTML to seed CSV/ZIP exporter
 js/tools/readiness.js   Server readiness checker UI
+js/tools/postmaster.js  Gmail Postmaster Tools hub
 netlify/                Server-side readiness function and checks
 ico/                    Favicons and web-app manifest
 tests/                  Browser-level and unit test suites
