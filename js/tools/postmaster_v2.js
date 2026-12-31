@@ -674,7 +674,7 @@ function pmRenderAccounts() {
     <div class="pm-acc">
       <div class="pm-acc-top">
         <div><b>${pmEsc(a.label)}</b> <span class="pm-muted">${pmEsc(a.email)}</span></div>
-        <div class="pm-row">
+        <div class="pm-btns">
           ${a.demo ? '' : `<button data-act="sign" data-id="${pmEsc(a.id)}">Sign in again</button>`}
           <button data-act="remove" data-id="${pmEsc(a.id)}">Remove</button>
         </div>
@@ -774,7 +774,7 @@ function mountPostmaster(root) {
     main:has(.pm){max-width:none}
     .pm{--warn:#9a6700;--bad:#b42318;--ok:#1a7f4b;--card:var(--panel);--raise:var(--bg)}
     [data-theme=dark] .pm{--warn:#e3b341;--bad:#f08a8a;--ok:#7fbfa8}
-    .pm .pm-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+    .pm .pm-btns{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
     .pm .pm-muted{color:var(--muted)} .pm .pm-small{font-size:12.5px}
     .pm .pm-ok{color:var(--ok)} .pm .pm-warn{color:var(--warn)} .pm .pm-bad{color:var(--bad)} .pm .pm-na{color:var(--muted)}
     .pm .pm-strong{font-weight:600}
