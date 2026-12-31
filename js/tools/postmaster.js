@@ -35,7 +35,7 @@ const PM = {
   accounts: pmLoadAccounts(),   // [{ id, label, email, demo?, status, error, count }]
   tokens: {},                   // account id -> { token, exp }, memory only
   rows: [],
-  filter: 'all', acct: '', q: '',
+  filter: 'all', acct: '', q: '', days: 60,
   sort: { k: 'sev', dir: -1 },  // worst first by default
   updated: null, demo: false, running: false,
   root: null,
@@ -258,26 +258,66 @@ function pmSummarise(stats) {
   return { metrics, unreadable, sample };
 }
 
-// Builds one dashboard row from a domain's collected daily statistics. Zero stays zero; absent metrics stay null.
-function pmRowFromStats(label, domain, stats) {
-  const { metrics: sum, unreadable, sample } = pmSummarise(stats);
-  const spam = sum.spam_rate ?? null;
-  const spf = sum.auth_spf ?? null, dkim = sum.auth_dkim ?? null, dmarc = sum.auth_dmarc ?? null;
-  if (spam === null && spf === null && dkim === null && dmarc === null) {
-    if (unreadable > 0) {
-      return { account: label, domain, error: `Received ${unreadable} statistic(s) that could not be read. Sample: ${sample}` };
+// Keeps each domain's daily values, so the period selector can recompute summaries without a new fetch.
+function pmDailyFromStats(stats) {
+  const daily = {};
+  let unreadable = 0, sample = '';
+  for (const s of stats) {
+    const v = pmNumericValue(s.value);
+    const key = pmDateKey(s);
+    if (v === null || key === null || !s.metric) {
+      unreadable++;
+      sample = sample || JSON.stringify(s).slice(0, 160);
+      continue;
     }
+    (daily[s.metric] ||= []).push([key, v]);
+  }
+  for (const m of Object.keys(daily)) daily[m].sort((a, b) => a[0].localeCompare(b[0]));
+  return { daily, unreadable, sample };
+}
+
+function pmRowFromStats(label, domain, stats) {
+  const { daily, unreadable, sample } = pmDailyFromStats(stats);
+  if (!Object.keys(daily).length) {
+    if (unreadable > 0) return { account: label, domain, error: `Received ${unreadable} statistic(s) that could not be read. Sample: ${sample}` };
     return { account: label, domain, error: 'No statistics in the last ' + PM_DAYS + ' days' };
   }
+  return { account: label, domain, daily };
+}
+
+// Summary for the last `days` days that have data. Counts days with data, not calendar days, so a gap
+// in Google's data does not shrink the window. Zero stays 0; a metric with no points stays null.
+function pmForPeriod(row, days) {
+  if (row.error || !row.daily) return row;
+  const dates = [...new Set(Object.values(row.daily).flat().map(p => p[0]))].sort();
+  const from = dates.length > days ? dates[dates.length - days] : '';
+  const win = m => (row.daily[m] || []).filter(p => p[0] >= from);
+  const summ = pts => pts.length ? {
+    avg: pts.reduce((a, p) => a + p[1], 0) / pts.length,
+    latest: pts[pts.length - 1][1],
+    worst: Math.max(...pts.map(p => p[1])),
+    days: pts.length,
+  } : null;
+  const spam = summ(win('spam_rate')), spf = summ(win('auth_spf'));
+  const dkim = summ(win('auth_dkim')), dmarc = summ(win('auth_dmarc'));
+  if (!spam && !spf && !dkim && !dmarc) {
+    return { account: row.account, domain: row.domain, error: `No statistics in the last ${days} days` };
+  }
   return pmClassify({
-    account: label, domain,
-    spam: spam === null ? null : pmSpamRatio(spam.avg),
-    latestSpam: spam === null ? null : pmSpamRatio(spam.latest),
-    spf: spf === null ? null : spf.avg,
-    dkim: dkim === null ? null : dkim.avg,
-    dmarc: dmarc === null ? null : dmarc.avg,
-    days: spam !== null ? spam.days : (spf !== null ? spf.days : 0),
+    account: row.account, domain: row.domain,
+    spam: spam ? pmSpamRatio(spam.avg) : null,
+    latestSpam: spam ? pmSpamRatio(spam.latest) : null,
+    worstSpam: spam ? pmSpamRatio(spam.worst) : null,
+    spf: spf ? spf.avg : null,
+    dkim: dkim ? dkim.avg : null,
+    dmarc: dmarc ? dmarc.avg : null,
+    days: spam ? spam.days : (spf ? spf.days : 0),
   });
+}
+
+// Rows as shown for the selected period. Rows without daily values (older snapshots) pass through unchanged.
+function pmView() {
+  return PM.rows.map(r => pmForPeriod(r, PM.days));
 }
 
 // One account = one token. Its domains are batched only with each other.
@@ -325,20 +365,31 @@ async function pmRefresh() {
 }
 
 /* ---------- demo ---------- */
+// Builds 60 days of demo values for one fictional domain. The last day carries the "latest" value.
+function pmDemoRow([account, domain, spam, latestSpam, spf, dkim, dmarc]) {
+  const base = Date.UTC(2026, 11, 30);
+  const dates = [];
+  for (let i = 59; i >= 0; i--) dates.push(new Date(base - i * 86400000).toISOString().slice(0, 10));
+  const series = (v, last) => dates.map((d, i) => [d, i === dates.length - 1 && last != null ? last : v]);
+  return { account, domain, daily: {
+    spam_rate: series(spam, latestSpam),
+    auth_spf: series(spf), auth_dkim: series(dkim), auth_dmarc: series(dmarc),
+  } };
+}
+
 function pmLoadDemo() {
   PM.demo = true;
   PM.accounts = PM.accounts.filter(a => !a.demo).concat(
     [...new Set(PM_DEMO.map(d => d[0]))].map(l => ({ id: 'demo-' + l, label: l, email: 'demo data', demo: true, status: 'ok' })));
-  PM.rows = PM_DEMO.map(([account, domain, spam, latestSpam, spf, dkim, dmarc, days]) =>
-    pmClassify({ account, domain, spam, latestSpam, spf, dkim, dmarc, days }));
+  PM.rows = PM_DEMO.map(pmDemoRow);
   PM.updated = new Date();
   pmMsg('Showing demo data. These domains are fictional.', 'warn');
   pmRender();
 }
 
 /* ---------- view state ---------- */
-function pmFiltered() {
-  let rows = PM.rows.filter(r => !r.error);
+function pmFiltered(view = pmView()) {
+  let rows = view.filter(r => !r.error);
   if (PM.acct) rows = rows.filter(r => r.account === PM.acct);
   if (PM.q) rows = rows.filter(r => r.domain.toLowerCase().includes(PM.q));
   if (PM.filter === 'action') rows = rows.filter(r => r.sev === 2);
@@ -346,7 +397,7 @@ function pmFiltered() {
   else if (PM.filter === 'ok') rows = rows.filter(r => r.sev === 0);
   const key = r => ({
     sev: r.sev, domain: r.domain, account: r.account,
-    spam: r.spam ?? -1, latest: r.latestSpam ?? -1,
+    spam: r.spam ?? -1, latest: r.latestSpam ?? -1, worst: r.worstSpam ?? -1,
     spf: r.spf ?? -1, dkim: r.dkim ?? -1, dmarc: r.dmarc ?? -1, days: r.days ?? 0,
   })[PM.sort.k];
   const dir = PM.sort.dir;
@@ -385,7 +436,8 @@ function pmAuthCell(v) {
 
 function pmRender() {
   if (!PM.root || !PM.root.isConnected) return;
-  const all = PM.rows.filter(r => !r.error);
+  const view = pmView();
+  const all = view.filter(r => !r.error);
   const action = all.filter(r => r.sev === 2).length;
   const watch = all.filter(r => r.sev === 1).length;
   const healthy = all.length - action - watch;
@@ -411,7 +463,7 @@ function pmRender() {
   sel.innerHTML = '<option value="">All accounts</option>' +
     accts.map(a => `<option value="${pmEsc(a)}"${a === PM.acct ? ' selected' : ''}>${pmEsc(a)}</option>`).join('');
 
-  const rows = pmFiltered();
+  const rows = pmFiltered(view);
   pmQ('pm-tbody').innerHTML = rows.map(r => `
     <tr>
       <td>${pmPill(r.sev)}</td>
@@ -419,10 +471,12 @@ function pmRender() {
       <td class="pm-muted">${pmEsc(r.account)}</td>
       <td>${pmSpamCell(r.spam)}</td>
       <td>${pmSpamCell(r.latestSpam)}</td>
+      <td>${pmSpamCell(r.worstSpam)}</td>
       <td>${pmAuthCell(r.spf)}</td>
       <td>${pmAuthCell(r.dkim)}</td>
       <td>${pmAuthCell(r.dmarc)}</td>
       <td class="pm-num pm-muted">${r.days ?? '—'}</td>
+      <td class="pm-issues">${pmEsc((r.issues || []).join('; ')) || '—'}</td>
     </tr>`).join('');
   pmQ('pm-empty').hidden = rows.length > 0;
   pmQ('pm-empty').textContent = all.length
@@ -464,12 +518,12 @@ function pmRenderAccounts() {
 function pmExportCsv() {
   const rows = pmFiltered();
   if (!rows.length) return pmMsg('Nothing to export yet.', 'err');
-  const head = ['Status', 'Domain', 'Account', 'Spam avg %', 'Spam latest %', 'SPF %', 'DKIM %', 'DMARC %', 'Days of data', 'Issues'];
+  const head = ['Status', 'Domain', 'Account', 'Spam avg %', 'Spam latest %', 'Spam worst day %', 'SPF %', 'DKIM %', 'DMARC %', 'Days of data', 'Issues'];
   const pc = v => (v == null ? '' : (v * 100).toFixed(3));
   const pr = v => (v == null ? '' : (v * 100).toFixed(1));
   const lines = rows.map(r => [
     r.sev === 2 ? 'Action' : r.sev === 1 ? 'Watch' : 'Healthy',
-    r.domain, r.account, pc(r.spam), pc(r.latestSpam), pr(r.spf), pr(r.dkim), pr(r.dmarc),
+    r.domain, r.account, pc(r.spam), pc(r.latestSpam), pc(r.worstSpam), pr(r.spf), pr(r.dkim), pr(r.dmarc),
     r.days ?? '', r.issues.join('; '),
   ].map(v => `"${String(v).replace(/"/g, '""')}"`).join(','));
   const body = '\uFEFF' + [head.join(','), ...lines].join('\r\n');
@@ -522,9 +576,11 @@ function pmLoadLive() {
   return Promise.all(PM_LIVE_URLS.map(u =>
       fetch(u, { cache: 'no-store' }).then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })))
     .then(snaps => {
-      PM.rows = snaps.flatMap(snap => snap.rows.map(r => r.error
-        ? { account: snap.label, domain: r.domain, error: r.error }
-        : pmClassify({ account: snap.label, ...r })));
+      PM.rows = snaps.flatMap(snap => snap.rows.map(r => {
+        if (r.error) return { account: snap.label, domain: r.domain, error: r.error };
+        if (r.daily) return { account: snap.label, domain: r.domain, daily: r.daily };
+        return pmClassify({ account: snap.label, ...r });   // older snapshot format without daily values
+      }));
       PM.updated = new Date(Math.min(...snaps.map(s => Date.parse(s.updated))));
       PM.demo = false;
       pmMsg('Live snapshots loaded. Each refreshes every hour.');
@@ -554,7 +610,7 @@ function mountPostmaster(root) {
     .pm .pm-chip.on{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
     .pm .pm-chip span{margin-left:6px;opacity:.7;font-variant-numeric:tabular-nums}
     .pm .pm-tablewrap{overflow-x:auto;border:1px solid var(--line);border-radius:8px}
-    .pm table{width:100%;border-collapse:collapse;font-size:13px;min-width:760px}
+    .pm table{width:100%;border-collapse:collapse;font-size:13px;min-width:1100px}
     .pm th,.pm td{padding:9px 12px;text-align:left;border-bottom:1px solid var(--line);white-space:nowrap}
     .pm th{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;cursor:pointer;user-select:none;background:var(--card)}
     .pm th:hover{color:var(--ink)}
@@ -567,6 +623,7 @@ function mountPostmaster(root) {
     .pm .pm-bar{display:inline-block;width:70px;height:6px;border-radius:4px;background:var(--line);overflow:hidden;vertical-align:middle;margin-right:8px}
     .pm .pm-bar i{display:block;height:100%}
     .pm .pm-bar i.pm-ok{background:var(--ok)} .pm .pm-bar i.pm-warn{background:var(--warn)} .pm .pm-bar i.pm-bad{background:var(--bad)}
+    .pm .pm-issues{white-space:normal;min-width:240px;color:var(--muted);font-size:12.5px}
     .pm #pm-empty{padding:40px;text-align:center;color:var(--muted)}
     .pm #pm-msg{min-height:20px;margin:8px 0;font-size:13.5px}
     .pm #pm-msg.err{color:var(--bad)} .pm #pm-msg.warn{color:var(--warn)}
@@ -612,6 +669,11 @@ function mountPostmaster(root) {
     <div class="pm-filters">
       <div class="row actions" id="pm-chips"></div>
       <div class="grow"></div>
+      <select id="pm-period" aria-label="Period">
+        <option value="7">Last 7 days</option>
+        <option value="30">Last 30 days</option>
+        <option value="60" selected>Last 60 days</option>
+      </select>
       <select id="pm-acct" aria-label="Account filter"><option value="">All accounts</option></select>
       <input type="search" id="pm-search" placeholder="Search domain…" aria-label="Search domain" autocomplete="off">
     </div>
@@ -624,10 +686,12 @@ function mountPostmaster(root) {
           <th data-k="account">Account<i></i></th>
           <th data-k="spam">Spam avg<i></i></th>
           <th data-k="latest">Spam latest<i></i></th>
+          <th data-k="worst">Spam worst day<i></i></th>
           <th data-k="spf">SPF<i></i></th>
           <th data-k="dkim">DKIM<i></i></th>
           <th data-k="dmarc">DMARC<i></i></th>
           <th data-k="days">Days<i></i></th>
+          <th>Issues</th>
         </tr></thead>
         <tbody id="pm-tbody"></tbody>
       </table>
@@ -661,6 +725,7 @@ function mountPostmaster(root) {
     if (b) { PM.filter = b.dataset.f; pmRender(); }
   };
   wrap.querySelector('#pm-acct').onchange = e => { PM.acct = e.target.value; pmRender(); };
+  wrap.querySelector('#pm-period').onchange = e => { PM.days = Number(e.target.value); pmRender(); };
   wrap.querySelector('#pm-search').oninput = e => { PM.q = e.target.value.trim().toLowerCase(); pmRender(); };
   wrap.querySelector('thead').onclick = e => {
     const th = e.target.closest('th[data-k]');
