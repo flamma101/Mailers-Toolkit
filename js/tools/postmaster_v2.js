@@ -15,7 +15,7 @@ const PM_KEY_STATUS = 'mt-pm-status-memory';
 const PM_LIVE_URLS = [
   'https://script.google.com/macros/s/AKfycbzq4500sE9bIsMq22dvMpF7632Nnv5ISBHphPct9BmK_-g1150bpZka4Hs6DO0zWNP5eA/exec',
   'https://script.google.com/macros/s/AKfycbxbobiFri6tXNspW6dS0CLw9MD9TRlEQERetuTssCUJR5AQflOq--HmcLZGjTMNXGNQNg/exec',
-  'https://script.google.com/macros/s/AKfycbwZHrdDpWmxOPIJ84baiBcI0PrzUYy7MuO4vGGysXlMn_39hS5qbsFhGRk1Lxe7WI6j/exec',
+  'https://script.google.com/macros/s/AKfycbzSNwI0lA53rDJ1nXcVj5TG3tg-VKQt9K7ESC6-BlZQURGsEDU-EYylODPzmNVHhQ9Y/exec',
 ];
 const PM_DEMO = [
   // account, domain (fictional), spam avg, spam latest, spf, dkim, dmarc
