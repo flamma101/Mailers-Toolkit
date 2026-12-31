@@ -818,6 +818,17 @@ function mountPostmaster(root) {
     .pm .pm-panel{border:1px solid var(--line);border-radius:8px;padding:14px;margin:10px 0;display:flex;flex-direction:column;gap:12px}
     .pm .pm-acc{border:1px solid var(--line);border-radius:8px;padding:10px 12px;background:var(--card)}
     .pm .pm-acc-top{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+    /* the toolkit sets text inputs to 100% width and gives .row / .actions vertical margins; keep this tool's layout */
+    .pm input[type=search], .pm input[type=text], .pm input[type=email]{width:auto;max-width:100%;min-width:200px}
+    .pm #pm-search{width:240px;min-width:0}
+    .pm .row, .pm .actions{margin:0}
+    .pm .pm-filters{margin:12px 0}
+    .pm .pm-panel input{min-width:180px}
+    .pm .pm-panel .row input#pm-client{min-width:260px}
+    .pm .pm-chip{line-height:1.3}
+    .pm button{white-space:nowrap}
+    .pm .pm-cards{margin:16px 0 12px}
+    .pm .head h1{margin-bottom:2px}
     @media (max-width: 720px){
       .pm .pm-tablewrap{overflow:visible;border:none}
       .pm table, .pm tbody, .pm tr, .pm td{display:block;width:100%}
