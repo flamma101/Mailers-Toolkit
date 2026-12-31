@@ -594,6 +594,7 @@ function mountPostmaster(root) {
   PM.root = root;
   root.innerHTML = `
   <style>
+    main:has(.pm){max-width:none}
     .pm{--warn:#9a6700;--bad:#b42318;--ok:#1a7f4b;--card:var(--panel);--raise:var(--bg)}
     [data-theme=dark] .pm{--warn:#e3b341;--bad:#f08a8a;--ok:#7fbfa8}
     .pm .pm-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
