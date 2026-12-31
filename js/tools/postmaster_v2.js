@@ -85,8 +85,16 @@ const pmSpamRatio = v => (v == null ? null : (PM_SPAM_IS_PERCENT ? v / 100 : v))
 const pmKey = r => r.account + '|' + r.domain;
 const pmIsData = r => !r.kind || r.kind === 'data';
 // "one click unsubscribe" from "oneClickUnsubscribe" or "one_click_unsubscribe"
-const pmHumanise = name => String(name).replace(/_/g, ' ').replace(/([a-z0-9])([A-Z])/g, '$1 $2')
-  .toLowerCase().replace(/^./, c => c.toUpperCase());
+const pmHumanise = name => {
+  const s = String(name);
+  if (/^[A-Z0-9_]+$/.test(s)) {   // SNAKE_CASE from the API
+    return s.toLowerCase().split('_')
+      .map(w => (['spf', 'dkim', 'dmarc', 'dns'].includes(w) ? w.toUpperCase() : w)).join(' ')
+      .replace(/^./, c => c.toUpperCase());
+  }
+  return s.replace(/Verdict$/, '').replace(/_/g, ' ').replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .toLowerCase().replace(/^./, c => c.toUpperCase());
+};
 
 // Thresholds follow Google's published guidance. Change them here if the team uses stricter lines.
 function pmClassify(r) {
@@ -125,38 +133,56 @@ function pmRowName(row, index) {
   return field ? row[field] : 'Requirement ' + (Number(index) + 1);
 }
 
+// Status values can be nested: { status: { status: "COMPLIANT" } } or { state: { status: "COMPLIANT" } }.
+function pmStatusOf(x) {
+  if (x == null) return null;
+  if (typeof x === 'string') return x;
+  if (typeof x === 'object') {
+    if ('status' in x) return pmStatusOf(x.status);
+    if ('state' in x) return pmStatusOf(x.state);
+  }
+  return null;
+}
+
+// Reads a DomainComplianceStatus response:
+//  - complianceData.rowData: [{ requirement: "SPF_AND_DKIM", status: { status: "COMPLIANT" } }, ...]
+//  - named keys such as "oneClickUnsubscribeVerdict" (status) and "deliverabilityStatusVerdict" (state)
+// The deliverability verdict is reported separately and is not counted as a requirement.
 function pmParseCompliance(json) {
   const reqs = {};
-  const walk = (node, label) => {
+  const visit = node => {
     if (!node || typeof node !== 'object') return;
     for (const [k, v] of Object.entries(node)) {
       if (!v || typeof v !== 'object') continue;
-      if (typeof v.status === 'string' || v.status === null) {
-        const name = (k === 'state' || k === 'status') && label ? label
-          : /^\d+$/.test(k) ? pmRowName(v, k) : k;
-        reqs[name] = v.status;
-      } else if (v.state && typeof v.state === 'object' && 'status' in v.state) {
-        reqs[k] = v.state.status;
+      if (Array.isArray(v)) {
+        v.forEach((row, i) => {
+          if (!row || typeof row !== 'object') return;
+          const name = typeof row.requirement === 'string' ? row.requirement : pmRowName(row, i);
+          reqs[name] = pmStatusOf(row);
+        });
+      } else if ('status' in v || 'state' in v) {
+        reqs[k.replace(/Verdict$/, '')] = pmStatusOf(v);
       } else {
-        walk(v, k);
+        visit(v);
       }
     }
   };
-  walk(json, '');
+  visit(json);
   const names = Object.keys(reqs);
   if (!names.length) return { error: 'No requirement rows in the compliance response', sample: JSON.stringify(json).slice(0, 160) };
   let passing = 0, verdict = null;
   const failing = [], unknown = [];
   for (const n of names) {
-    if (PM_VERDICT_KEY.test(n)) { verdict = reqs[n] == null ? null : String(reqs[n]); continue; }
+    if (PM_VERDICT_KEY.test(n)) { verdict = reqs[n]; continue; }
     const st = String(reqs[n] ?? '').toUpperCase();
     if (!st) unknown.push(n);
     else if (st === 'COMPLIANT') passing++;
     else failing.push(n);
   }
-  const keys = names.map(n => [n, reqs[n] == null ? null : String(reqs[n])]);   // every key seen, for checking names
+  const keys = names.map(n => [n, reqs[n] == null ? null : String(reqs[n])]);
   return { total: passing + failing.length, passing, failing, unknown, verdict, keys };
 }
+
 
 function pmComplianceCell(c) {
   if (!c) return '<span class="pm-muted">—</span>';
