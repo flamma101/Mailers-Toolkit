@@ -614,7 +614,6 @@ function pmDetailHtml(r) {
     <div><div class="pm-k">Daily spam rate, last ${PM.days} days</div>${pmSparkline(r.spamSeries || [])}</div>
     <div><div class="pm-k">Compliance</div>${comp}
       ${r.issues && r.issues.length ? `<div class="pm-k" style="margin-top:12px">Issues</div><div class="pm-small">${pmEsc(r.issues.join('; '))}</div>` : ''}
-      ${c && c.keys ? `<div class="pm-k" style="margin-top:12px">Keys in response (check)</div><div class="pm-small pm-muted">${c.keys.map(([n, v]) => pmEsc(n) + ' = ' + pmEsc(v)).join('<br>')}</div>` : ''}
     </div>
   </div></td></tr>`;
 }
