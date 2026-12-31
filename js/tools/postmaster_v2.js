@@ -13,7 +13,7 @@ const PM_KEY_CLIENT = 'mt-pm-client';
 const PM_KEY_ACCOUNTS = 'mt-pm-accounts';
 const PM_KEY_STATUS = 'mt-pm-status-memory';
 const PM_LIVE_URLS = [
-  'https://script.google.com/macros/s/AKfycbxoatOV2AeYZ-ZRPHw8LzetoQuSZLHs25O7A5ycJpHb50v03qUq2YJ7R2gmiegmDdmOAg/exec',
+  'https://script.google.com/macros/s/AKfycbzq4500sE9bIsMq22dvMpF7632Nnv5ISBHphPct9BmK_-g1150bpZka4Hs6DO0zWNP5eA/exec',
   'https://script.google.com/macros/s/AKfycbyFPtzxLz7cFJEns1jZYHIEN_mf6jqxihQ7GsqpA2L-5gyFEih7E8qXY3205DaPuBZ2kw/exec',
   'https://script.google.com/macros/s/AKfycbwZHrdDpWmxOPIJ84baiBcI0PrzUYy7MuO4vGGysXlMn_39hS5qbsFhGRk1Lxe7WI6j/exec',
 ];
