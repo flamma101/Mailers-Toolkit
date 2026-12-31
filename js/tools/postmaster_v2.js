@@ -118,6 +118,13 @@ function pmClassify(r) {
 // and is not counted as one of the requirement checks.
 const PM_VERDICT_KEY = /deliverab/i;
 
+// Rows inside a list have no key of their own. Use the row's first text field (other than status) as its name,
+// or "Requirement n" if it has none.
+function pmRowName(row, index) {
+  const field = Object.keys(row).find(x => x !== 'status' && typeof row[x] === 'string');
+  return field ? row[field] : 'Requirement ' + (Number(index) + 1);
+}
+
 function pmParseCompliance(json) {
   const reqs = {};
   const walk = (node, label) => {
@@ -125,7 +132,8 @@ function pmParseCompliance(json) {
     for (const [k, v] of Object.entries(node)) {
       if (!v || typeof v !== 'object') continue;
       if (typeof v.status === 'string' || v.status === null) {
-        const name = (k === 'state' || k === 'status') && label ? label : k;
+        const name = (k === 'state' || k === 'status') && label ? label
+          : /^\d+$/.test(k) ? pmRowName(v, k) : k;
         reqs[name] = v.status;
       } else if (v.state && typeof v.state === 'object' && 'status' in v.state) {
         reqs[k] = v.state.status;
