@@ -116,7 +116,7 @@ function pmClassify(r) {
 // Returns { total, passing, failing: [names], unknown: [names] } or { error, sample } if no rows are found.
 // The deliverability verdict comes back in the same response under its own key. It is reported separately
 // and is not counted as one of the requirement checks.
-const PM_VERDICT_KEY = /deliverab|verdict/i;
+const PM_VERDICT_KEY = /deliverab/i;
 
 function pmParseCompliance(json) {
   const reqs = {};
@@ -146,7 +146,8 @@ function pmParseCompliance(json) {
     else if (st === 'COMPLIANT') passing++;
     else failing.push(n);
   }
-  return { total: passing + failing.length, passing, failing, unknown, verdict };
+  const keys = names.map(n => [n, reqs[n] == null ? null : String(reqs[n])]);   // every key seen, for checking names
+  return { total: passing + failing.length, passing, failing, unknown, verdict, keys };
 }
 
 function pmComplianceCell(c) {
@@ -579,6 +580,7 @@ function pmDetailHtml(r) {
     <div><div class="pm-k">Daily spam rate, last ${PM.days} days</div>${pmSparkline(r.spamSeries || [])}</div>
     <div><div class="pm-k">Compliance</div>${comp}
       ${r.issues && r.issues.length ? `<div class="pm-k" style="margin-top:12px">Issues</div><div class="pm-small">${pmEsc(r.issues.join('; '))}</div>` : ''}
+      ${c && c.keys ? `<div class="pm-k" style="margin-top:12px">Keys in response (check)</div><div class="pm-small pm-muted">${c.keys.map(([n, v]) => pmEsc(n) + ' = ' + pmEsc(v)).join('<br>')}</div>` : ''}
     </div>
   </div></td></tr>`;
 }
