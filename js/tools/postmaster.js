@@ -35,7 +35,7 @@ const PM = {
   accounts: pmLoadAccounts(),   // [{ id, label, email, demo?, status, error, count }]
   tokens: {},                   // account id -> { token, exp }, memory only
   rows: [],
-  filter: 'all', acct: '', q: '', days: 60,
+  filter: 'all', acct: '', q: '', days: 7,
   sort: { k: 'sev', dir: -1 },  // worst first by default
   updated: null, demo: false, running: false,
   root: null,
@@ -610,7 +610,7 @@ function mountPostmaster(root) {
     .pm .pm-chip.on{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
     .pm .pm-chip span{margin-left:6px;opacity:.7;font-variant-numeric:tabular-nums}
     .pm .pm-tablewrap{overflow-x:auto;border:1px solid var(--line);border-radius:8px}
-    .pm table{width:100%;border-collapse:collapse;font-size:13px;min-width:1100px}
+    .pm table{width:100%;border-collapse:collapse;font-size:13px}
     .pm th,.pm td{padding:9px 12px;text-align:left;border-bottom:1px solid var(--line);white-space:nowrap}
     .pm th{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;cursor:pointer;user-select:none;background:var(--card)}
     .pm th:hover{color:var(--ink)}
@@ -670,9 +670,9 @@ function mountPostmaster(root) {
       <div class="row actions" id="pm-chips"></div>
       <div class="grow"></div>
       <select id="pm-period" aria-label="Period">
-        <option value="7">Last 7 days</option>
+        <option value="7" selected>Last 7 days</option>
         <option value="30">Last 30 days</option>
-        <option value="60" selected>Last 60 days</option>
+        <option value="60">Last 60 days</option>
       </select>
       <select id="pm-acct" aria-label="Account filter"><option value="">All accounts</option></select>
       <input type="search" id="pm-search" placeholder="Search domain…" aria-label="Search domain" autocomplete="off">
