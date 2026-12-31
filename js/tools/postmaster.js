@@ -219,33 +219,54 @@ async function pmBatchStats(names, token) {
 function pmNumericValue(value) {
   if (value == null) return null;
   if (value.doubleValue != null) return Number(value.doubleValue);
+  if (value.floatValue != null) return Number(value.floatValue);
   if (value.intValue != null) return Number(value.intValue);
   return 0;
 }
 
+// The date of one DomainStat. Uses the date object if present, otherwise reads YYYY-MM-DD or YYYYMMDD
+// from the resource name (the v2 reference says the daily key encodes the date). Returns null if neither works.
+function pmDateKey(s) {
+  if (s.date && s.date.year != null) {
+    return `${s.date.year}-${String(s.date.month).padStart(2, '0')}-${String(s.date.day).padStart(2, '0')}`;
+  }
+  const m = String(s.name || '').match(/(\d{4})-?(\d{2})-?(\d{2})/);
+  return m ? `${m[1]}-${m[2]}-${m[3]}` : null;
+}
+
+// Returns { metrics, unreadable, sample }. "unreadable" counts entries whose date or value could not be read,
+// so a failed parse is reported instead of looking like missing data.
 function pmSummarise(stats) {
   const byMetric = {};
+  let unreadable = 0, sample = '';
   for (const s of stats) {
     const v = pmNumericValue(s.value);
-    if (v === null || !s.date) continue;
-    const key = `${s.date.year}-${String(s.date.month).padStart(2, '0')}-${String(s.date.day).padStart(2, '0')}`;
+    const key = pmDateKey(s);
+    if (v === null || key === null || !s.metric) {
+      unreadable++;
+      sample = sample || JSON.stringify(s).slice(0, 160);
+      continue;
+    }
     (byMetric[s.metric] ||= []).push({ key, v });
   }
-  const out = {};
+  const metrics = {};
   for (const [metric, points] of Object.entries(byMetric)) {
     points.sort((a, b) => a.key.localeCompare(b.key));
     const avg = points.reduce((a, p) => a + p.v, 0) / points.length;
-    out[metric] = { avg, latest: points[points.length - 1].v, days: points.length };
+    metrics[metric] = { avg, latest: points[points.length - 1].v, days: points.length };
   }
-  return out;
+  return { metrics, unreadable, sample };
 }
 
 // Builds one dashboard row from a domain's collected daily statistics. Zero stays zero; absent metrics stay null.
 function pmRowFromStats(label, domain, stats) {
-  const sum = pmSummarise(stats);
+  const { metrics: sum, unreadable, sample } = pmSummarise(stats);
   const spam = sum.spam_rate ?? null;
   const spf = sum.auth_spf ?? null, dkim = sum.auth_dkim ?? null, dmarc = sum.auth_dmarc ?? null;
   if (spam === null && spf === null && dkim === null && dmarc === null) {
+    if (unreadable > 0) {
+      return { account: label, domain, error: `Received ${unreadable} statistic(s) that could not be read. Sample: ${sample}` };
+    }
     return { account: label, domain, error: 'No statistics in the last ' + PM_DAYS + ' days' };
   }
   return pmClassify({
