@@ -114,6 +114,10 @@ function pmClassify(r) {
 // Reads every requirement row of a DomainComplianceStatus response. Accepts the shapes described in the
 // v2 reference: { requirement: { status: "COMPLIANT" } } and { requirement: { state: { status: "..." } } }.
 // Returns { total, passing, failing: [names], unknown: [names] } or { error, sample } if no rows are found.
+// The deliverability verdict comes back in the same response under its own key. It is reported separately
+// and is not counted as one of the requirement checks.
+const PM_VERDICT_KEY = /deliverab|verdict/i;
+
 function pmParseCompliance(json) {
   const reqs = {};
   const walk = (node, label) => {
@@ -133,22 +137,24 @@ function pmParseCompliance(json) {
   walk(json, '');
   const names = Object.keys(reqs);
   if (!names.length) return { error: 'No requirement rows in the compliance response', sample: JSON.stringify(json).slice(0, 160) };
-  let passing = 0;
+  let passing = 0, verdict = null;
   const failing = [], unknown = [];
   for (const n of names) {
+    if (PM_VERDICT_KEY.test(n)) { verdict = reqs[n] == null ? null : String(reqs[n]); continue; }
     const st = String(reqs[n] ?? '').toUpperCase();
     if (!st) unknown.push(n);
     else if (st === 'COMPLIANT') passing++;
     else failing.push(n);
   }
-  return { total: passing + failing.length, passing, failing, unknown };
+  return { total: passing + failing.length, passing, failing, unknown, verdict };
 }
 
 function pmComplianceCell(c) {
   if (!c) return '<span class="pm-muted">—</span>';
   if (c.error) return `<span class="pm-muted" title="${pmEsc(c.error)}">unavailable</span>`;
   const cls = c.failing.length ? 'pm-warn' : 'pm-ok';
-  const title = c.failing.length ? 'Not met: ' + c.failing.map(pmHumanise).join(', ') : 'All checked requirements met';
+  const title = (c.failing.length ? 'Not met: ' + c.failing.map(pmHumanise).join(', ') : 'All checked requirements met')
+    + (c.verdict ? ' · Deliverability: ' + pmHumanise(c.verdict) : '');
   return `<span class="pm-pill ${cls}" title="${pmEsc(title)}">${c.passing}/${c.total}</span>`;
 }
 
@@ -567,7 +573,8 @@ function pmDetailHtml(r) {
   const comp = !c ? '<p class="pm-muted pm-small">No compliance data.</p>'
     : c.error ? `<p class="pm-muted pm-small">Unavailable: ${pmEsc(c.error)}</p>`
     : `<ul class="pm-list">${c.failing.map(n => `<li class="pm-bad">${pmEsc(pmHumanise(n))}: not met</li>`).join('')}
-        ${c.passing ? `<li class="pm-ok">${c.passing} requirement(s) met</li>` : ''}</ul>`;
+        ${c.passing ? `<li class="pm-ok">${c.passing} requirement(s) met</li>` : ''}</ul>
+        ${c.verdict ? `<p class="pm-small" style="margin-top:8px">Deliverability verdict: <b>${pmEsc(pmHumanise(c.verdict))}</b></p>` : ''}`;
   return `<tr class="pm-detail"><td colspan="13"><div class="pm-detail-grid">
     <div><div class="pm-k">Daily spam rate, last ${PM.days} days</div>${pmSparkline(r.spamSeries || [])}</div>
     <div><div class="pm-k">Compliance</div>${comp}
